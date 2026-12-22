@@ -1,89 +1,89 @@
 # GTA VI — Hideout Cooldown Reset (VISE)
 
-Un mod **100 % natif VISE (Luau)** pour **GTA VI PC (Vodka)** qui permet d'inspecter et de réinitialiser à la demande le cooldown des planques de gangs bloquées en état **« Gang temporarily disbanded »**.
+A standalone **VISE (Luau)** mod for **GTA VI PC (Vodka)** that lets you inspect and reset gang hideouts stuck in the **"Gang temporarily disbanded"** cooldown state on demand.
 
 ---
 
-## Quel problème ce mod résout-il ?
+## What Problem Does This Solve?
 
-Dans GTA VI, lorsqu'une planque de gang (Stash House / Hideout) est nettoyée, elle passe en état **« Gang temporarily disbanded »** avec une icône d'horloge grise sur la carte.  
-Avancer l'horloge en jeu ne suffit pas à la réactiver, car le jeu combine **trois verrous simultanés** :
+When you clear a gang hideout (Stash House / Compound) in GTA VI, it switches to **"Gang temporarily disbanded"** with a gray clock icon on the map.  
+Simply advancing the in-game clock does not reactivate it because the game enforces **three separate locks at once**:
 
-1. Un **cooldown temps réel** indexé sur `GET_GAME_TIMER` (plusieurs heures réelles).
-2. Des **timers en jeu** de récupération et de reset planifié.
-3. Un **drapeau d'état persistant** (bit 10 du compound), sauvegardé directement dans votre partie.
+1. A **real-time cooldown** tied to `GET_GAME_TIMER` (up to several real-world hours).
+2. **In-game timers** for compound recovery and scheduled reset.
+3. A **persistent state flag** (compound State Flag bit 10) stored directly in your save file.
 
-**Hideout Cooldown Reset** exécute la séquence complète de réactivation Rockstar sur les planques concernées (ou uniquement sur la plus proche) en un seul raccourci clavier ou depuis le menu VISE.
+**Hideout Cooldown Reset** runs the verified Rockstar reactivation sequence across all disbanded hideouts—or just the nearest one—with a single hotkey or from the VISE menu.
 
 ---
 
-## Prérequis
+## Requirements
 
-- **GTA VI PC** lancé via **Vodka**
-- **VISE 0.9+** installé avec le moteur Luau actif (`plugins\vise-luau.asi`)
+- **GTA VI PC** running via **Vodka**
+- **VISE 0.9+** with the Luau runtime enabled (`plugins\vise-luau.asi`)
 
 ---
 
 ## Installation
 
-### Méthode 1 — Automatique en 1 clic (recommandée)
+### Option 1 — 1-Click Automatic Install (Recommended)
 
-1. Téléchargez la dernière archive `GTA6-Hideout-Cooldown-Reset-v1.0.0.zip` depuis l'onglet [**Releases**](https://github.com/koawaa/gta6-hideout-cooldown-reset/releases).
-2. Extrayez l'archive dans un dossier temporaire.
-3. Double-cliquez sur **`Install.cmd`**.
-   - L'installateur détecte automatiquement votre dossier Vodka (processus en cours, chemins courants, raccourcis), vérifie la présence de `plugins\vise-luau.asi`, et copie uniquement `scripts\hideout_cooldown_reset.luau`.
-   - **Aucun fichier existant** (`xinput1_4.dll`, `ViceHook.dll`, `Kerosene.asi`, `modmee.asi`, `vise.ini`) n'est modifié.
+1. Download the latest `GTA6-Hideout-Cooldown-Reset-v*.zip` archive from [**Releases**](https://github.com/koawaa/gta6-hideout-cooldown-reset/releases).
+2. Extract the archive to a temporary folder.
+3. Double-click **`Install.cmd`**.
+   - Automatically detects your Vodka folder (running process, common paths, desktop shortcuts), verifies `plugins\vise-luau.asi`, and copies only `scripts\hideout_cooldown_reset.luau`.
+   - **No existing files** (`xinput1_4.dll`, `ViceHook.dll`, `Kerosene.asi`, `modmee.asi`, `vise.ini`) are modified.
 
-### Méthode 2 — Installation manuelle (glisser-déposer)
+### Option 2 — Manual Install (Drag & Drop)
 
-Copiez simplement le fichier unique :
+Copy the single script file:
 
 ```text
 scripts/hideout_cooldown_reset.luau
 ```
 
-dans le dossier `scripts\` de votre installation Vodka (par exemple `D:\VODKA\scripts\hideout_cooldown_reset.luau`).  
-Si le jeu est déjà lancé avec `enable_luau_watch = true`, VISE recharge le script automatiquement à chaud.
+into your Vodka `scripts\` folder (for example, `D:\VODKA\scripts\hideout_cooldown_reset.luau`).  
+If the game is already running with `enable_luau_watch = true`, VISE hot-reloads the script automatically.
 
 ---
 
-## Utilisation en jeu
+## In-Game Usage
 
-### Raccourcis clavier (par défaut)
+### Default Hotkeys
 
-| Touche | Action |
+| Key | Action |
 | :--- | :--- |
-| **`PageUp`** | **Inspecter** les planques dissoutes / en cooldown (lecture seule, affiche le nombre et le temps restant temps réel + en jeu) |
-| **`PageDown`** | **Réinitialiser toutes** les planques dissoutes / en cooldown |
+| **`PageUp`** | **Inspect** disbanded / active cooldown hideouts (read-only; shows count plus remaining real-time & in-game timers) |
+| **`PageDown`** | **Reset all** disbanded / cooling-down hideouts |
 
-> Les touches `PageUp` / `PageDown` ont été choisies pour éviter tout conflit avec Vodka (`F9` / `F10`), Kerosene et VISE.
+> `PageUp` and `PageDown` are used by default to avoid conflicts with Vodka (`F9` / `F10`), Kerosene, and VISE.
 
-### Menu VISE (`Insert`)
+### VISE Menu (`Insert`)
 
-Ouvrez le menu VISE avec **`Insert`** → **Extensions & Custom Menus** → **Hideout Cooldown Reset** :
+Open the VISE overlay with **`Insert`** → **Extensions & Custom Menus** → **Hideout Cooldown Reset**:
 
-1. **Inspect Hideout Cooldowns (PageUp)** — Scan lecture seule + détection de la planque la plus proche.
-2. **Reset Nearest Hideout** — Réinitialise **uniquement** la planque la plus proche (rayon par défaut : 500 m).
-3. **Reset All Disbanded Hideouts (PageDown)** — Réinitialise toutes les planques dissoutes / en cooldown.
+1. **Inspect Hideout Cooldowns (PageUp)** — Read-only scan plus nearest hideout detection.
+2. **Reset Nearest Hideout** — Resets **only** the closest hideout (default search radius: 500 m).
+3. **Reset All Disbanded Hideouts (PageDown)** — Resets every disbanded / cooling-down hideout on the map.
 
-### Astuce importante pour le respawn du gang
+### Important Respawn Tip
 
-Après avoir réinitialisé une planque, le badge sur la carte redevient disponible, mais si vous êtes juste devant la zone, le moteur de streaming attend un rafraîchissement de zone pour faire réapparaître les PNJ :
+After resetting a hideout, its map icon becomes available again right away. However, if you are standing directly next to the hideout, the game's streaming engine waits for the area to reload before spawning enemies:
 
-> **Éloignez-vous d'environ 1 à 3 km (en conduisant ou par téléportation), puis revenez sur place : le gang et les ennemis réapparaîtront proprement.**
+> **Move roughly 1–3 km away (drive or teleport) and come back—the gang will respawn cleanly.**
 
 ---
 
-## Personnaliser les raccourcis
+## Changing Hotkeys
 
-Ouvrez `scripts\hideout_cooldown_reset.luau` dans un éditeur de texte et modifiez le bloc `CONFIG` tout en haut du fichier :
+Open `scripts\hideout_cooldown_reset.luau` in any text editor and edit the `CONFIG` table near the top of the file:
 
 ```lua
 local CONFIG = {
-    inspect_key = 0x21,        -- PageUp (ex: 0x24 = Home, 0x77 = F8)
+    inspect_key = 0x21,        -- PageUp (e.g. 0x24 = Home, 0x77 = F8)
     inspect_key_name = "PageUp",
 
-    reset_all_key = 0x22,      -- PageDown (ex: 0x23 = End)
+    reset_all_key = 0x22,      -- PageDown (e.g. 0x23 = End)
     reset_all_key_name = "PageDown",
 
     debounce_ms = 1000,
@@ -91,34 +91,34 @@ local CONFIG = {
 }
 ```
 
-Liste complète des codes de touches virtuelles Windows : [Microsoft Virtual-Key Codes](https://learn.microsoft.com/windows/win32/inputdev/virtual-key-codes).
+Full list of Windows virtual-key codes: [Microsoft Virtual-Key Codes](https://learn.microsoft.com/windows/win32/inputdev/virtual-key-codes).
 
 ---
 
-## Sécurité & sauvegardes
+## Save Safety & Backups
 
-- Avant d'installer ou tester tout mod modifiant l'état du monde, il est toujours recommandé de faire une copie de secours de vos sauvegardes :
+- Before installing or testing any mod that modifies world state, always back up your save folder:
   ```text
-  %APPDATA%\app.skuza.vodka\data\<votre_id>\saves\
+  %APPDATA%\app.skuza.vodka\data\<your_id>\saves\
   ```
-- Le script n'appelle **jamais** les natives destructrices (`_RESET_COMPOUND_SYSTEM`, `_GET_ALL_FACTION_TERRITORIES`).
-- Tous les appels natifs sont protégés par `pcall`, et un rapport compact avant/après est enregistré dans `scripts\.data\hideout_cooldown_reset.json` ainsi que dans `vise.log`.
+- The script **never** calls destructive natives (`_RESET_COMPOUND_SYSTEM`, `_GET_ALL_FACTION_TERRITORIES`).
+- Every native call is wrapped in `pcall`, and a compact before/after report is written to `scripts\.data\hideout_cooldown_reset.json` and `vise.log`.
 
 ---
 
-## Désinstallation
+## Uninstallation
 
-- Double-cliquez sur **`Uninstall.cmd`**, **ou**
-- Supprimez simplement le fichier `scripts\hideout_cooldown_reset.luau` (et optionnellement `scripts\.data\hideout_cooldown_reset.json`).
+- Double-click **`Uninstall.cmd`**, **or**
+- Delete `scripts\hideout_cooldown_reset.luau` (and optionally `scripts\.data\hideout_cooldown_reset.json`).
 
 ---
 
-## Fonctionnement technique
+## Technical Overview
 
-- **Découverte dynamique** : lit la table RAGE renvoyée par `MISC::_GET_ALL_TERRITORY_DATA` (les 69 compounds du jeu, **zéro hash codé en dur**).
-- **Planque la plus proche** : croise `SCRIPT::_GET_NEAREST_ROBBERY_SITE` avec le champ `+0x28` de `MISC::_GET_METADATA_OF_COMPOUND` (mis en cache pour la session).
-- **Séquence de réactivation vérifiée (5 étapes)** :
-  1. `MISC::_SET_COOLDOWN_EXPIRY_TIME(compound, GET_GAME_TIMER)` (si cooldown temps réel actif)
+- **Dynamic discovery**: Reads the RAGE array returned by `MISC::_GET_ALL_TERRITORY_DATA` (all 69 compounds in the game—**zero hardcoded hashes**).
+- **Nearest hideout resolution**: Matches `SCRIPT::_GET_NEAREST_ROBBERY_SITE` against offset `+0x28` in `MISC::_GET_METADATA_OF_COMPOUND` (cached per session).
+- **Verified 5-step reactivation sequence**:
+  1. `MISC::_SET_COOLDOWN_EXPIRY_TIME(compound, GET_GAME_TIMER)` (when a real-time cooldown is active)
   2. `MISC::_SET_RECOVERY_TIME_OF_COMPOUND(compound, 0)`
   3. `MISC::_SET_SCHEDULED_RESET_TIME_OF_COMPOUND(compound, 0)`
   4. `MISC::_SET_LOOTED_FLAGS_OF_COMPOUND(compound, 0)`
@@ -126,16 +126,6 @@ Liste complète des codes de touches virtuelles Windows : [Microsoft Virtual-Key
 
 ---
 
-## English TL;DR
+## License
 
-**GTA VI Hideout Cooldown Reset** is a standalone VISE 0.9+ Luau mod for GTA VI PC (Vodka) that inspects and resets *"Gang temporarily disbanded"* hideout cooldowns on demand (real-time cooldown, in-game recovery/reset timers, looted flags, and persistent disbanded state flag bit 10).
-
-- **Install**: Run `Install.cmd` or drop `scripts/hideout_cooldown_reset.luau` into your Vodka `scripts\` folder.
-- **Controls**: `PageUp` = Inspect, `PageDown` = Reset all disbanded hideouts, `Insert` → *Extensions & Custom Menus* → *Hideout Cooldown Reset* (Inspect / Reset Nearest / Reset All).
-- **Respawn tip**: After resetting, move **~1–3 km away** and come back so the gang respawns cleanly.
-
----
-
-## Licence
-
-Distribué sous licence **MIT** — voir [`LICENSE`](LICENSE).
+Released under the **MIT License** — see [`LICENSE`](LICENSE).

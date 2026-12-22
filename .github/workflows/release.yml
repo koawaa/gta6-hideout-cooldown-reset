@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.0)"
+        description: "Release tag (e.g. v1.0.1)"
         required: true
-        default: "v1.0.0"
+        default: "v1.0.1"
   push:
     tags:
       - "v*"
@@ -47,19 +47,19 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat <<'EOF' > release_notes.md
-          Première version stable (**${RELEASE_TAG}**) du mod **GTA VI Hideout Cooldown Reset** pour Vodka + VISE 0.9+.
+          Release **${RELEASE_TAG}** of **GTA VI Hideout Cooldown Reset** for Vodka + VISE 0.9+.
 
-          ### Contenu de l'archive
-          - `Install.cmd` — Installateur automatique en 1 clic
-          - `Uninstall.cmd` — Désinstallateur propre
-          - `scripts/hideout_cooldown_reset.luau` — Script VISE Luau autonome (zéro dépendance, 69 compounds découverts dynamiquement)
-          - `README.md` & `LICENSE` (MIT)
+          ### Archive Contents
+          - `Install.cmd` — 1-click automatic installer
+          - `Uninstall.cmd` — Clean uninstaller
+          - `scripts/hideout_cooldown_reset.luau` — Standalone VISE Luau script (zero dependencies, 69 compounds discovered dynamically)
+          - `README.md` (English) & `LICENSE` (MIT)
 
-          ### Utilisation rapide
-          - **`PageUp`** : Inspecter les planques en cooldown / dissoutes
-          - **`PageDown`** : Réinitialiser toutes les planques dissoutes
-          - **`Insert`** → *Extensions & Custom Menus* → *Hideout Cooldown Reset* : Inspect / Reset Nearest Hideout / Reset All
-          - **Astuce respawn** : Après un reset, éloignez-vous d'environ **1 à 3 km** puis revenez pour que le gang réapparaisse proprement.
+          ### Quick Usage
+          - **`PageUp`**: Inspect cooling-down / disbanded hideouts
+          - **`PageDown`**: Reset all disbanded hideouts
+          - **`Insert`** → *Extensions & Custom Menus* → *Hideout Cooldown Reset*: Inspect / Reset Nearest Hideout / Reset All
+          - **Respawn tip**: After resetting, move roughly **1–3 km away** and return so the gang respawns cleanly.
           EOF
           sed -i "s/\${RELEASE_TAG}/${RELEASE_TAG}/g" release_notes.md
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
