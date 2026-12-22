@@ -1,0 +1,71 @@
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Luau CLI & run tests
+        run: |
+          mkdir -p /tmp/luau-bin
+          curl -fsSL https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip -o /tmp/luau-bin/luau.zip
+          unzip -o /tmp/luau-bin/luau.zip -d /tmp/luau-bin
+          chmod +x /tmp/luau-bin/luau /tmp/luau-bin/luau-compile
+          export PATH="/tmp/luau-bin:$PATH"
+          chmod +x ./tests/run_tests.sh && ./tests/run_tests.sh
+
+      - name: Build release archive
+        env:
+          TAG: ${{ github.event.inputs.tag || github.ref_name }}
+        run: |
+          ZIP_NAME="GTA6-Hideout-Cooldown-Reset-${TAG}.zip"
+          mkdir -p stage/scripts
+          cp Install.cmd Uninstall.cmd README.md LICENSE stage/
+          cp scripts/hideout_cooldown_reset.luau stage/scripts/
+          (cd stage && zip -r "../${ZIP_NAME}" .)
+          echo "ZIP_NAME=${ZIP_NAME}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat <<'EOF' > release_notes.md
+          Première version stable (**${RELEASE_TAG}**) du mod **GTA VI Hideout Cooldown Reset** pour Vodka + VISE 0.9+.
+
+          ### Contenu de l'archive
+          - `Install.cmd` — Installateur automatique en 1 clic
+          - `Uninstall.cmd` — Désinstallateur propre
+          - `scripts/hideout_cooldown_reset.luau` — Script VISE Luau autonome (zéro dépendance, 69 compounds découverts dynamiquement)
+          - `README.md` & `LICENSE` (MIT)
+
+          ### Utilisation rapide
+          - **`PageUp`** : Inspecter les planques en cooldown / dissoutes
+          - **`PageDown`** : Réinitialiser toutes les planques dissoutes
+          - **`Insert`** → *Extensions & Custom Menus* → *Hideout Cooldown Reset* : Inspect / Reset Nearest Hideout / Reset All
+          - **Astuce respawn** : Après un reset, éloignez-vous d'environ **1 à 3 km** puis revenez pour que le gang réapparaisse proprement.
+          EOF
+          sed -i "s/\${RELEASE_TAG}/${RELEASE_TAG}/g" release_notes.md
+          if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release upload "${RELEASE_TAG}" "${ZIP_NAME}" --clobber
+          else
+            gh release create "${RELEASE_TAG}" "${ZIP_NAME}" \
+              --title "GTA VI Hideout Cooldown Reset ${RELEASE_TAG}" \
+              --notes-file release_notes.md
+          fi

@@ -1,0 +1,25 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  luau-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Luau CLI
+        run: |
+          mkdir -p /tmp/luau-bin
+          curl -fsSL https://github.com/luau-lang/luau/releases/latest/download/luau-ubuntu.zip -o /tmp/luau-bin/luau.zip
+          unzip -o /tmp/luau-bin/luau.zip -d /tmp/luau-bin
+          chmod +x /tmp/luau-bin/luau /tmp/luau-bin/luau-compile
+          echo "/tmp/luau-bin" >> "$GITHUB_PATH"
+
+      - name: Run compile check and unit test suite
+        run: chmod +x ./tests/run_tests.sh && ./tests/run_tests.sh
