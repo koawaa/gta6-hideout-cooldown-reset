@@ -56,6 +56,7 @@ local state = {
     storage = {} :: { [string]: any },
     notices = {} :: { string },
     logs = {} :: { string },
+    keys_down = {} :: { [number]: boolean },
 }
 
 local function reset_mock()
@@ -75,6 +76,7 @@ local function reset_mock()
     state.storage = {}
     state.notices = {}
     state.logs = {}
+    state.keys_down = {}
 end
 
 local function add_compound(hash: number, c: MockCompound)
@@ -102,9 +104,17 @@ local mock_vise: any = {
         end,
     },
     storage = {
+        get = function(k: string)
+            return state.storage[k]
+        end,
         set = function(k: string, v: any)
             state.storage[k] = v
             return true
+        end,
+    },
+    input = {
+        is_key_down = function(vk: number)
+            return state.keys_down[vk] == true
         end,
     },
     memory = {
@@ -192,6 +202,7 @@ local mock_vise: any = {
             elseif name == "MISC::_SET_COOLDOWN_EXPIRY_TIME" then
                 local c = state.compounds[args[1]]
                 if c then
+                    c.cd_found = true
                     c.cd_exp = args[2]
                 end
                 return
@@ -453,6 +464,323 @@ test("inspect: reports disbanded count + max RT/IG timers", function()
     assert_eq(rep.max_ig_rem, "2h 0m", "max IG formatted")
     assert_true(state.storage.last_inspect ~= nil, "last_inspect saved")
     assert_true(string.find(state.notices[#state.notices], "1h 1m") ~= nil, "inspect notice shows RT remaining")
+end)
+
+
+--------------------------------------------------------------------------------
+-- v2.0.0 TESTS: Settings, Loot Toggle, Custom Game Cooldown, Auto-Reset,
+--               Single-Compound List/Reset, Hotkeys Toggle, Silent Mode
+--------------------------------------------------------------------------------
+
+local function reset_v2()
+    reset_mock()
+    mod.clear_site_cache()
+    mod.clear_auto_timers(false)
+    mod.reset_hotkey_state()
+    mod.reset_settings()
+    state.storage = {}
+    state.notices = {}
+    state.logs = {}
+    state.native_calls = {}
+end
+
+test("v2.0.0 version check", function()
+    assert_eq(mod.VERSION, "2.0.0", "VERSION is 2.0.0")
+end)
+
+test("settings: defaults, save/load round-trip, and reset_settings", function()
+    reset_v2()
+    local d = mod.get_settings()
+    assert_eq(d.auto_reset_enabled, false, "default auto_reset_enabled")
+    assert_eq(d.auto_reset_minutes, 15, "default auto_reset_minutes")
+    assert_eq(d.custom_game_cooldown_minutes, 30, "default custom_game_cooldown_minutes")
+    assert_eq(d.reset_loot_flags, true, "default reset_loot_flags")
+    assert_eq(d.hotkeys_enabled, true, "default hotkeys_enabled")
+    assert_eq(d.silent_mode, false, "default silent_mode")
+
+    mod.update_setting("auto_reset_enabled", true)
+    mod.update_setting("auto_reset_minutes", 45)
+    mod.update_setting("custom_game_cooldown_minutes", 60)
+    mod.update_setting("reset_loot_flags", false)
+    mod.update_setting("hotkeys_enabled", false)
+    mod.update_setting("silent_mode", true)
+
+    assert_true(state.storage.settings ~= nil, "settings persisted to storage")
+    -- Reload from storage
+    local loaded = mod.load_settings()
+    assert_eq(loaded.auto_reset_enabled, true, "loaded auto_reset_enabled")
+    assert_eq(loaded.auto_reset_minutes, 45, "loaded auto_reset_minutes")
+    assert_eq(loaded.custom_game_cooldown_minutes, 60, "loaded custom_game_cooldown_minutes")
+    assert_eq(loaded.reset_loot_flags, false, "loaded reset_loot_flags")
+    assert_eq(loaded.hotkeys_enabled, false, "loaded hotkeys_enabled")
+    assert_eq(loaded.silent_mode, true, "loaded silent_mode")
+
+    local restored = mod.reset_settings()
+    assert_eq(restored.auto_reset_enabled, false, "restored auto_reset_enabled")
+    assert_eq(restored.auto_reset_minutes, 15, "restored auto_reset_minutes")
+    assert_eq(restored.reset_loot_flags, true, "restored reset_loot_flags")
+    assert_eq(restored.silent_mode, false, "restored silent_mode")
+end)
+
+test("settings: sanitize_settings rejects corrupt values and clamps out-of-range numbers", function()
+    reset_v2()
+    local s1 = mod.sanitize_settings("not_a_table")
+    assert_eq(s1.auto_reset_minutes, 15, "non-table falls back to default")
+
+    local nan = 0 / 0
+    local s2 = mod.sanitize_settings({
+        auto_reset_enabled = "yes",
+        auto_reset_minutes = -50,
+        custom_game_cooldown_minutes = 99999,
+        reset_loot_flags = 123,
+        hotkeys_enabled = false,
+        silent_mode = true,
+    })
+    assert_eq(s2.auto_reset_enabled, false, "wrong bool type falls back to default")
+    assert_eq(s2.auto_reset_minutes, 1, "negative minutes clamped to 1")
+    assert_eq(s2.custom_game_cooldown_minutes, 1440, "huge minutes clamped to 1440")
+    assert_eq(s2.reset_loot_flags, true, "wrong bool type falls back to default")
+    assert_eq(s2.hotkeys_enabled, false, "valid false preserved")
+    assert_eq(s2.silent_mode, true, "valid true preserved")
+
+    local s3 = mod.sanitize_settings({
+        auto_reset_minutes = nan,
+        custom_game_cooldown_minutes = 12.6,
+    })
+    assert_eq(s3.auto_reset_minutes, 15, "NaN falls back to default")
+    assert_eq(s3.custom_game_cooldown_minutes, 13, "fractional minutes rounded")
+end)
+
+test("settings: cycle_preset and adjust_minutes bounds", function()
+    assert_eq(mod.cycle_preset(5, mod.AUTO_RESET_PRESETS), 10, "5 -> 10")
+    assert_eq(mod.cycle_preset(15, mod.AUTO_RESET_PRESETS), 30, "15 -> 30")
+    assert_eq(mod.cycle_preset(120, mod.AUTO_RESET_PRESETS), 5, "wraps from max to first")
+    assert_eq(mod.cycle_preset(1440, mod.GAME_COOLDOWN_PRESETS), 5, "game cd wraps to 5")
+    assert_eq(mod.adjust_minutes(3, -5), 1, "clamps at 1")
+    assert_eq(mod.adjust_minutes(1438, 5), 1440, "clamps at 1440")
+    assert_eq(mod.fmt_minutes(1440), "24h (1d)", "formats 1440m")
+    assert_eq(mod.fmt_minutes(90), "1h 30m", "formats 90m")
+    assert_eq(mod.fmt_minutes(60), "1h", "formats 60m")
+    assert_eq(mod.fmt_minutes(15), "15m", "formats 15m")
+end)
+
+test("reset_one_compound: reset_loot_flags=false skips _SET_LOOTED_FLAGS_OF_COMPOUND", function()
+    reset_v2()
+    add_compound(0xBEEF0001, {
+        bit10 = true,
+        rec = state.base + 3600,
+        rst = state.base + 3600,
+        looted = true,
+        cd_found = true,
+        cd_exp = state.gt + 600000,
+        site_hash = 0,
+    })
+    mod.update_setting("reset_loot_flags", false)
+    local clk = mod.read_clock()
+    local res = mod.reset_one_compound(0xBEEF0001, clk)
+    assert_eq(res.reactivated, true, "gang still reactivated")
+    assert_eq(res.reset_loot_flags, false, "reported reset_loot_flags=false")
+    assert_eq(res.calls.loot, "skip(gang_only)", "loot step skipped")
+    assert_eq(count_calls("MISC::_SET_LOOTED_FLAGS_OF_COMPOUND"), 0, "zero loot-flag native calls")
+    assert_eq(state.compounds[0xBEEF0001].looted, true, "looted flag preserved")
+    assert_eq(state.compounds[0xBEEF0001].bit10, false, "bit10 cleared")
+end)
+
+test("set_cooldown_one_compound: rewrites RT, IG rec, and rst timers accurately", function()
+    reset_v2()
+    add_compound(0xC0010001, {
+        bit10 = true,
+        rec = state.base + 86400,
+        rst = state.base + 86400,
+        looted = true,
+        cd_found = true,
+        cd_exp = state.gt + 14400000,
+        site_hash = 0,
+    })
+    add_compound(0xC0010002, {
+        bit10 = true,
+        rec = state.base + 7200,
+        rst = 0,
+        looted = false,
+        cd_found = false,
+        cd_exp = 0,
+        site_hash = 0,
+    })
+
+    local clk = mod.read_clock()
+    local r1 = mod.set_cooldown_one_compound(0xC0010001, clk, 15)
+    assert_eq(r1.updated, true, "updated compound 1")
+    assert_eq(r1.minutes, 15, "15m recorded")
+    assert_eq(state.compounds[0xC0010001].cd_exp, state.gt + 15 * 60 * 1000, "RT cooldown set to +15m")
+    assert_eq(state.compounds[0xC0010001].rec, state.base + 15 * 60, "IG rec set to +15m")
+    assert_eq(state.compounds[0xC0010001].rst, state.base + 15 * 60, "IG rst set to +15m")
+    assert_eq(state.compounds[0xC0010001].bit10, true, "bit10 stays set during cooldown")
+
+    local r2 = mod.set_cooldown_one_compound(0xC0010002, clk, 30)
+    assert_eq(r2.updated, true, "updated compound 2")
+    assert_eq(r2.calls.rst, "skip", "rst skipped when previously 0")
+    assert_eq(state.compounds[0xC0010002].rst, 0, "rst remains 0")
+    assert_eq(state.compounds[0xC0010002].rec, state.base + 30 * 60, "IG rec set to +30m")
+end)
+
+test("set_cooldown_one_compound: clamps i32 overflow safely", function()
+    assert_eq(mod.clamp_i32(2147483647 + 50000), 2147483647, "clamps above MAX_I32")
+    assert_eq(mod.clamp_i32(-10), 0, "clamps below 0")
+end)
+
+test("set_cooldown_nearest & set_cooldown_all: updates only targeted hideouts", function()
+    reset_v2()
+    add_compound(0xA0000001, { bit10 = true, rec = state.base + 7200, rst = 0, looted = true, cd_found = true, cd_exp = state.gt + 7200000, site_hash = 0x55550001 })
+    add_compound(0xA0000002, { bit10 = true, rec = state.base + 9000, rst = state.base + 9000, looted = true, cd_found = true, cd_exp = state.gt + 9000000, site_hash = 0x55550002 })
+    add_compound(0xA0000003, { bit10 = false, rec = 0, rst = 0, looted = false, cd_found = false, cd_exp = 0, site_hash = 0 })
+    state.nearest_site = 0x55550001
+
+    mod.update_setting("custom_game_cooldown_minutes", 10)
+    local rn = mod.set_cooldown_nearest("test_nearest")
+    assert_true(rn ~= nil, "nearest cooldown report returned")
+    assert_eq(state.compounds[0xA0000001].rec, state.base + 600, "nearest updated to 10m")
+    assert_eq(state.compounds[0xA0000002].rec, state.base + 9000, "other compound untouched")
+
+    local ra = mod.set_cooldown_all("test_all", 60)
+    assert_eq(ra.targeted, 2, "2 disbanded targeted")
+    assert_eq(ra.updated, 2, "2 updated")
+    assert_eq(state.compounds[0xA0000001].rec, state.base + 3600, "compound 1 set to 60m")
+    assert_eq(state.compounds[0xA0000002].rec, state.base + 3600, "compound 2 set to 60m")
+    assert_eq(state.compounds[0xA0000003].rec, 0, "active compound untouched")
+end)
+
+test("tick_auto_reset: disabled state makes zero native calls", function()
+    reset_v2()
+    add_compound(0xD0000001, { bit10 = true, rec = state.base + 3600, rst = 0, looted = true, cd_found = false, cd_exp = 0, site_hash = 0 })
+    mod.update_setting("auto_reset_enabled", false)
+    state.native_calls = {}
+
+    local rep = mod.tick_auto_reset("test_disabled")
+    assert_eq(rep, nil, "returns nil when disabled")
+    assert_eq(#state.native_calls, 0, "zero native calls when disabled")
+end)
+
+test("tick_auto_reset: tracks newly disbanded compound, waits for delay, then auto-resets", function()
+    reset_v2()
+    add_compound(0xD0000002, { bit10 = true, rec = state.base + 7200, rst = state.base + 7200, looted = true, cd_found = true, cd_exp = state.gt + 7200000, site_hash = 0 })
+    mod.update_setting("auto_reset_enabled", true)
+    mod.update_setting("auto_reset_minutes", 5) -- 300s = 300,000 ms
+
+    -- Tick 1: first seen at state.gt
+    local r1 = mod.tick_auto_reset("test_auto")
+    assert_eq(r1, nil, "not yet due on first detection")
+    assert_eq(mod.get_auto_timers()["0xD0000002"], state.gt, "first_seen_gt recorded")
+    assert_eq(state.compounds[0xD0000002].bit10, true, "still disbanded")
+
+    -- Tick 2: +299s (1 second short of 5m)
+    state.gt += 299000
+    local r2 = mod.tick_auto_reset("test_auto")
+    assert_eq(r2, nil, "not yet due at 299s")
+    assert_eq(state.compounds[0xD0000002].bit10, true, "still disbanded at 299s")
+
+    -- Tick 3: +1s (now 300s elapsed -> due!)
+    state.gt += 1000
+    local r3 = mod.tick_auto_reset("test_auto")
+    assert_true(r3 ~= nil, "auto-reset fired at 300s")
+    assert_eq(r3.reactivated, 1, "1 compound reactivated")
+    assert_eq(state.compounds[0xD0000002].bit10, false, "bit10 cleared by auto-reset")
+    assert_eq(mod.get_auto_timers()["0xD0000002"], nil, "timer entry cleaned up after reset")
+    assert_true(state.storage.last_auto_reset ~= nil, "last_auto_reset saved")
+end)
+
+test("tick_auto_reset: re-anchors on game restart (clock wrap) and persists across reload", function()
+    reset_v2()
+    add_compound(0xD0000003, { bit10 = true, rec = state.base + 3600, rst = 0, looted = false, cd_found = false, cd_exp = 0, site_hash = 0 })
+    mod.update_setting("auto_reset_enabled", true)
+    mod.update_setting("auto_reset_minutes", 10)
+
+    mod.tick_auto_reset("test_anchor")
+    assert_eq(mod.get_auto_timers()["0xD0000003"], 1000000, "anchored at 1000000")
+
+    -- Simulate script hot-reload: clear in-memory table, reload from storage
+    mod.clear_auto_timers(false)
+    mod.load_auto_timers()
+    assert_eq(mod.get_auto_timers()["0xD0000003"], 1000000, "persisted across reload")
+
+    -- Simulate full game restart: GET_GAME_TIMER drops below first_seen_gt
+    state.gt = 50000
+    local r = mod.tick_auto_reset("test_restart")
+    assert_eq(r, nil, "does not falsely fire on restart")
+    assert_eq(mod.get_auto_timers()["0xD0000003"], 50000, "re-anchored to new game timer")
+
+    -- Simulate compound cleared externally -> entry pruned
+    state.compounds[0xD0000003].bit10 = false
+    state.compounds[0xD0000003].rec = 0
+    mod.tick_auto_reset("test_prune")
+    assert_eq(mod.get_auto_timers()["0xD0000003"], nil, "cleared compound pruned from auto_timers")
+end)
+
+test("reset_compound_by_hash & get_disbanded_list: single reset and sorted slots", function()
+    reset_v2()
+    add_compound(0xE0000001, { bit10 = true, rec = state.base + 1800, rst = 0, looted = true, cd_found = true, cd_exp = state.gt + 1800000, site_hash = 0x77770001 })
+    add_compound(0xE0000002, { bit10 = true, rec = state.base + 7200, rst = 0, looted = true, cd_found = true, cd_exp = state.gt + 7200000, site_hash = 0x77770002 })
+    add_compound(0xE0000003, { bit10 = false, rec = 0, rst = 0, looted = false, cd_found = false, cd_exp = 0, site_hash = 0 })
+    state.nearest_site = 0x77770001
+    mod.update_setting("auto_reset_enabled", true)
+    mod.update_setting("auto_reset_minutes", 15)
+    mod.tick_auto_reset("seed_timers")
+
+    local list, err = mod.get_disbanded_list()
+    assert_eq(err, nil, "no list error")
+    assert_eq(#list, 2, "2 disbanded hideouts listed")
+    assert_eq(list[1].hash, "0xE0000001", "nearest hideout sorted first")
+    assert_eq(list[1].is_nearest, true, "marked nearest")
+    assert_eq(list[2].hash, "0xE0000002", "second disbanded hideout")
+
+    local lbl1 = mod.format_slot_label(1, list[1])
+    assert_true(string.find(lbl1, "0xE0000001") ~= nil, "slot label has hash")
+    assert_true(string.find(lbl1, "%[NEAR%]") ~= nil, "slot label has [NEAR]")
+    assert_true(string.find(lbl1, "Auto") ~= nil, "slot label has Auto countdown")
+    assert_true(#lbl1 <= 80, "slot label fits within menu_bridge 80-char cap")
+    assert_eq(mod.format_slot_label(3, nil), "#3 (Empty slot)", "empty slot label")
+
+    -- Reset ONLY 0xE0000002
+    local rs = mod.reset_compound_by_hash(0xE0000002, "test_single")
+    assert_eq(rs.result.reactivated, true, "0xE0000002 reactivated")
+    assert_eq(state.compounds[0xE0000002].bit10, false, "target cleared")
+    assert_eq(state.compounds[0xE0000001].bit10, true, "other compound untouched")
+    assert_eq(mod.get_auto_timers()["0xE0000002"], nil, "single reset cleared its auto_timer")
+end)
+
+test("poll_hotkeys: respects hotkeys_enabled ON vs OFF and debounce", function()
+    reset_v2()
+    add_compound(0xF0000001, { bit10 = true, rec = state.base + 3600, rst = 0, looted = true, cd_found = false, cd_exp = 0, site_hash = 0 })
+
+    -- Disabled: pressing PageDown does nothing
+    mod.update_setting("hotkeys_enabled", false)
+    state.keys_down[mod.CONFIG.reset_all_key] = true
+    assert_eq(mod.poll_hotkeys(2000), nil, "hotkey ignored when disabled")
+    assert_eq(state.compounds[0xF0000001].bit10, true, "compound untouched when hotkeys disabled")
+
+    -- Re-enable: rising edge triggers reset_all
+    state.keys_down[mod.CONFIG.reset_all_key] = false
+    mod.update_setting("hotkeys_enabled", true)
+    mod.poll_hotkeys(2500)
+    state.keys_down[mod.CONFIG.reset_all_key] = true
+    assert_eq(mod.poll_hotkeys(3000), "reset_all", "PageDown fires reset_all when enabled")
+    assert_eq(state.compounds[0xF0000001].bit10, false, "compound reset by hotkey")
+end)
+
+test("silent_mode: suppresses normal notices while keeping logs and error notices", function()
+    reset_v2()
+    add_compound(0xF0000002, { bit10 = true, rec = state.base + 3600, rst = 0, looted = true, cd_found = false, cd_exp = 0, site_hash = 0 })
+    mod.update_setting("silent_mode", true)
+    state.notices = {}
+    state.logs = {}
+
+    mod.inspect("test_silent")
+    assert_eq(#state.notices, 0, "normal inspect notice suppressed in silent mode")
+    assert_true(#state.logs > 0, "vise.log still written in silent mode")
+
+    -- Error notice still displays
+    state.territory_ptr = "0x0"
+    mod.inspect("test_silent_err")
+    assert_eq(#state.notices, 1, "error notice still shown in silent mode")
 end)
 
 print(string.format("\nSummary: %d passed, %d failed", passed, failed))

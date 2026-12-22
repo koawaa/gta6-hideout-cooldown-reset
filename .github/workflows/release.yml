@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.2)"
+        description: "Release tag (e.g. v2.0.0)"
         required: true
-        default: "v1.0.2"
+        default: "v2.0.0"
   push:
     tags:
       - "v*"
@@ -49,16 +49,23 @@ jobs:
           cat <<'EOF' > release_notes.md
           Release **${RELEASE_TAG}** of **GTA VI Hideout Cooldown Reset** for GTA VI (PC) + VISE 0.9+.
 
+          ### What's New in v2.0.0
+          - **Custom Real-Time Auto-Reset Timer**: Configure your own delay (1m–24h; presets + `-5m`/`+5m`) directly in the VISE menu to automatically reactivate disbanded hideouts once elapsed.
+          - **Custom Game Cooldown Rewrite**: Shorten native game cooldown timers on the nearest hideout or all disbanded hideouts without immediately clearing the disbanded state.
+          - **Active Disbanded Hideouts List**: Dedicated VISE menu page listing currently cooling-down hideouts with remaining timers and one-click per-hideout reset.
+          - **Loot vs. Gang-Only Toggle**: Choose whether resets also clear loot flags or only reactivate the gang and timers.
+          - **Persistent Settings & Silent Mode**: All settings auto-save via `vise.storage`, including hotkey toggle, Silent Mode (hide non-error popups), and Reset Settings to Defaults.
+
           ### Archive Contents
           - `Install.cmd` — 1-click automatic installer
           - `Uninstall.cmd` — Clean uninstaller
-          - `scripts/hideout_cooldown_reset.luau` — Standalone VISE Luau script (zero dependencies, 69 compounds discovered dynamically)
+          - `scripts/hideout_cooldown_reset.luau` — Standalone VISE Luau script (zero external dependencies)
           - `README.md` (English) & `LICENSE` (MIT)
 
           ### Quick Usage
           - **`PageUp`**: Inspect cooling-down / disbanded hideouts
           - **`PageDown`**: Reset all disbanded hideouts
-          - **`Insert`** → *Extensions & Custom Menus* → *Hideout Cooldown Reset*: Inspect / Reset Nearest Hideout / Reset All
+          - **`Insert`** → *Extensions & Custom Menus* → *Hideout Cooldown Reset* / *Active Cooldowns* / *Settings*
           - **Respawn tip**: After resetting, move roughly **1–3 km away** and return so the gang respawns cleanly.
           EOF
           sed -i "s/\${RELEASE_TAG}/${RELEASE_TAG}/g" release_notes.md
