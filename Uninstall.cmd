@@ -14,90 +14,105 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host "  GTA VI - Hideout Cooldown Reset v1.0.0 (Desinstallateur)" -ForegroundColor Cyan
+Write-Host "  GTA VI - Hideout Cooldown Reset (Uninstaller)" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 Write-Host ""
 
-function Test-VodkaFolder([string]$Path) {
+function Test-GameFolder([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
-    return (Test-Path -LiteralPath (Join-Path $Path "vise-bundle.json")) -or
-           (Test-Path -LiteralPath (Join-Path $Path "plugins\vise-luau.asi")) -or
-           (Test-Path -LiteralPath (Join-Path $Path "ViceHook.dll"))
+    return (Test-Path -LiteralPath (Join-Path $Path "plugins\vise-luau.asi")) -or
+           (Test-Path -LiteralPath (Join-Path $Path "vise-bundle.json"))
 }
 
-function Find-VodkaFolder {
-    foreach ($procName in @('game_scarlett_master', 'vodka', 'Vodka')) {
+function Find-GameFolder {
+    foreach ($procName in @('game_scarlett_master', 'GTAVI', 'GTA6')) {
         try {
             $procs = Get-Process -Name $procName -ErrorAction SilentlyContinue
             foreach ($p in $procs) {
                 if ($p.Path) {
                     $dir = Split-Path -Parent $p.Path
-                    if (Test-VodkaFolder $dir) { return $dir }
+                    if (Test-GameFolder $dir) { return $dir }
                     $parent = Split-Path -Parent $dir
-                    if (Test-VodkaFolder $parent) { return $parent }
+                    if (Test-GameFolder $parent) { return $parent }
                 }
             }
         } catch {}
     }
+
     $candidates = @(
-        "D:\VODKA",
-        "C:\VODKA",
-        "E:\VODKA",
-        "F:\VODKA",
-        "G:\VODKA",
-        "D:\Games\VODKA",
-        "C:\Games\VODKA",
-        (Join-Path $env:ProgramFiles "VODKA"),
-        (Join-Path $env:LOCALAPPDATA "VODKA"),
-        (Join-Path $env:USERPROFILE "Desktop\VODKA")
+        (Join-Path $env:ProgramFiles "Rockstar Games\Grand Theft Auto VI"),
+        (Join-Path ${env:ProgramFiles(x86)} "Steam\steamapps\common\Grand Theft Auto VI"),
+        (Join-Path $env:ProgramFiles "Epic Games\GTAVI"),
+        "C:\Games\Grand Theft Auto VI",
+        "D:\Games\Grand Theft Auto VI",
+        "C:\Games\GTA VI",
+        "D:\Games\GTA VI"
     )
     foreach ($c in $candidates) {
-        if (Test-VodkaFolder $c) { return $c }
+        if ($c -and (Test-GameFolder $c)) { return $c }
     }
+
+    foreach ($drive in @('C:\', 'D:\', 'E:\', 'F:\', 'G:\')) {
+        if (-not (Test-Path -LiteralPath $drive)) { continue }
+        try {
+            $dirs = Get-ChildItem -LiteralPath $drive -Directory -ErrorAction SilentlyContinue
+            foreach ($d in $dirs) {
+                if (Test-GameFolder $d.FullName) { return $d.FullName }
+            }
+            $gamesDir = Join-Path $drive "Games"
+            if (Test-Path -LiteralPath $gamesDir -PathType Container) {
+                $gdirs = Get-ChildItem -LiteralPath $gamesDir -Directory -ErrorAction SilentlyContinue
+                foreach ($gd in $gdirs) {
+                    if (Test-GameFolder $gd.FullName) { return $gd.FullName }
+                }
+            }
+        } catch {}
+    }
+
     return $null
 }
 
-$vodkaDir = Find-VodkaFolder
-if ($vodkaDir) {
-    Write-Host "[OK] Dossier Vodka detecte : $vodkaDir" -ForegroundColor Green
+$gameDir = Find-GameFolder
+if ($gameDir) {
+    Write-Host "[OK] GTA VI / VISE game directory detected: $gameDir" -ForegroundColor Green
 } else {
-    Write-Host "[INFO] Dossier Vodka non detecte automatiquement." -ForegroundColor Yellow
+    Write-Host "[INFO] GTA VI / VISE game directory was not detected automatically." -ForegroundColor Yellow
     while ($true) {
-        $inputPath = Read-Host "Collez le chemin complet de votre dossier Vodka (ex: D:\VODKA) ou tapez Q pour quitter"
+        $inputPath = Read-Host "Enter the full path to your GTA VI game directory (where VISE is installed), or type Q to quit"
         if ($inputPath -match '^[qQ]$') { exit 0 }
         $inputPath = $inputPath.Trim().Trim('"')
         if (Test-Path -LiteralPath $inputPath -PathType Container) {
-            $vodkaDir = $inputPath
+            $gameDir = $inputPath
             break
         }
-        Write-Host "[ERREUR] Ce dossier n'existe pas : $inputPath" -ForegroundColor Red
+        Write-Host "[ERROR] Folder does not exist: $inputPath" -ForegroundColor Red
     }
 }
 
-$modFile = Join-Path $vodkaDir "scripts\hideout_cooldown_reset.luau"
-$dataFile = Join-Path $vodkaDir "scripts\.data\hideout_cooldown_reset.json"
+$modFile = Join-Path $gameDir "scripts\hideout_cooldown_reset.luau"
+$dataFile = Join-Path $gameDir "scripts\.data\hideout_cooldown_reset.json"
 $removedAny = $false
 
 if (Test-Path -LiteralPath $modFile) {
     Remove-Item -LiteralPath $modFile -Force
-    Write-Host "[OK] Supprime : $modFile" -ForegroundColor Green
+    Write-Host "[OK] Removed: $modFile" -ForegroundColor Green
     $removedAny = $true
 } else {
-    Write-Host "[INFO] Script deja absent : $modFile" -ForegroundColor Yellow
+    Write-Host "[INFO] Script already absent: $modFile" -ForegroundColor Yellow
 }
 
 if (Test-Path -LiteralPath $dataFile) {
     Remove-Item -LiteralPath $dataFile -Force
-    Write-Host "[OK] Supprime : $dataFile" -ForegroundColor Green
+    Write-Host "[OK] Removed: $dataFile" -ForegroundColor Green
     $removedAny = $true
 }
 
 if ($removedAny) {
     Write-Host ""
-    Write-Host "[SUCCES] Hideout Cooldown Reset a ete desinstalle proprement." -ForegroundColor Green
+    Write-Host "[SUCCESS] Hideout Cooldown Reset has been uninstalled cleanly." -ForegroundColor Green
 } else {
     Write-Host ""
-    Write-Host "[INFO] Aucun fichier du mod n'etait present dans $vodkaDir." -ForegroundColor Yellow
+    Write-Host "[INFO] No mod files were found in $gameDir." -ForegroundColor Yellow
 }
 exit 0

@@ -1,45 +1,39 @@
 --!strict
--- GTA VI Hideout Cooldown Reset v1.0.0 — VODKA + VISE 0.9+ (GTA VI 1.0.2.1)
+-- GTA VI Hideout Cooldown Reset v1.0.2 - VISE 0.9+ (GTA VI PC)
 --
--- FR: Inspecte et réinitialise à la demande les planques de gangs en état
---     « Gang temporarily disbanded » (cooldown temps réel + timers en jeu + flag bit 10).
--- EN: Inspect and reset "Gang temporarily disbanded" gang hideout cooldowns on demand
---     (real-time cooldown + in-game timers + disbanded state flag bit 10).
+-- Inspect and reset "Gang temporarily disbanded" gang hideout cooldowns on demand
+-- (real-time cooldown + in-game timers + disbanded state flag bit 10).
 --
--- Hotkeys / Raccourcis (modifiables dans CONFIG ci-dessous) :
---   PageUp   : Inspecter les planques en cooldown / dissoutes (lecture seule)
---   PageDown : Réinitialiser toutes les planques dissoutes / en cooldown
---   Menu VISE: Insert -> Extensions & Custom Menus -> Hideout Cooldown Reset
+-- Default Hotkeys (editable in CONFIG below):
+--   PageUp   : Inspect cooling-down / disbanded hideouts (read-only)
+--   PageDown : Reset all disbanded / cooling-down hideouts
+--   VISE Menu: Insert -> Extensions & Custom Menus -> Hideout Cooldown Reset
 --
--- Safety / Sécurité :
---   - N'appelle JAMAIS _RESET_COMPOUND_SYSTEM ni _GET_ALL_FACTION_TERRITORIES.
---   - Chaque appel natif est protégé par pcall.
---   - Découverte dynamique des 69 compounds (aucun hash codé en dur).
+-- Safety:
+--   - NEVER calls _RESET_COMPOUND_SYSTEM or _GET_ALL_FACTION_TERRITORIES.
+--   - Every native call is wrapped in pcall.
+--   - Dynamic discovery of all 69 compounds (zero hardcoded hashes).
 
-local VERSION = "1.0.0"
+local VERSION = "1.0.2"
 
 --------------------------------------------------------------------------------
--- CONFIGURATION (modifiable selon vos préférences / editable to your liking)
+-- CONFIGURATION (editable to your liking)
 --------------------------------------------------------------------------------
 local CONFIG = {
-    -- Codes de touches virtuelles Windows (VK) lus via vise.input.is_key_down
-    -- Windows virtual-key codes (F9/F10 are reserved by Vodka)
-    -- Exemples : 0x21 = PageUp, 0x22 = PageDown, 0x23 = End, 0x24 = Home, 0x77 = F8
+    -- Windows virtual-key codes (VK) read via vise.input.is_key_down
+    -- Examples: 0x21 = PageUp, 0x22 = PageDown, 0x23 = End, 0x24 = Home, 0x77 = F8
     inspect_key = 0x21,
     inspect_key_name = "PageUp",
 
     reset_all_key = 0x22,
     reset_all_key_name = "PageDown",
 
-    -- Anti-rebond entre deux actions clavier (en millisecondes)
     -- Debounce delay between hotkey triggers (milliseconds)
     debounce_ms = 1000,
 
-    -- Rayon de recherche pour « Reset Nearest Hideout » (en mètres)
     -- Search radius for "Reset Nearest Hideout" (meters)
     nearest_radius_m = 500.0,
 
-    -- Constantes internes Rockstar vérifiées (ne pas modifier)
     -- Verified Rockstar internal constants (do not change)
     disband_flag_bit = 10,
     reset_reason_hash = 0x77E1632D,

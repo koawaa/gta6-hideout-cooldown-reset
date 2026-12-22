@@ -15,114 +15,104 @@ $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 
 Write-Host "==============================================================" -ForegroundColor Cyan
-Write-Host "  GTA VI - Hideout Cooldown Reset v1.0.0 (Installateur)" -ForegroundColor Cyan
+Write-Host "  GTA VI - Hideout Cooldown Reset (Installer)" -ForegroundColor Cyan
 Write-Host "==============================================================" -ForegroundColor Cyan
 Write-Host ""
 
 $scriptDir = $env:HCR_SCRIPT_DIR.TrimEnd('\')
 $sourceFile = Join-Path $scriptDir "scripts\hideout_cooldown_reset.luau"
 if (-not (Test-Path -LiteralPath $sourceFile)) {
-    Write-Host "[ERREUR] Fichier introuvable : $sourceFile" -ForegroundColor Red
-    Write-Host "Extrayez bien toute l'archive ZIP avant de lancer Install.cmd." -ForegroundColor Yellow
+    Write-Host "[ERROR] File not found: $sourceFile" -ForegroundColor Red
+    Write-Host "Please extract the entire ZIP archive before running Install.cmd." -ForegroundColor Yellow
     exit 1
 }
 
-function Test-VodkaFolder([string]$Path) {
+function Test-GameFolder([string]$Path) {
     if ([string]::IsNullOrWhiteSpace($Path)) { return $false }
     if (-not (Test-Path -LiteralPath $Path -PathType Container)) { return $false }
-    return (Test-Path -LiteralPath (Join-Path $Path "vise-bundle.json")) -or
-           (Test-Path -LiteralPath (Join-Path $Path "plugins\vise-luau.asi")) -or
-           (Test-Path -LiteralPath (Join-Path $Path "ViceHook.dll"))
+    return (Test-Path -LiteralPath (Join-Path $Path "plugins\vise-luau.asi")) -or
+           (Test-Path -LiteralPath (Join-Path $Path "vise-bundle.json"))
 }
 
-function Find-VodkaFolder {
-    # 1. Processus en cours (game_scarlett_master / vodka)
-    foreach ($procName in @('game_scarlett_master', 'vodka', 'Vodka')) {
+function Find-GameFolder {
+    # 1. Running GTA VI game process
+    foreach ($procName in @('game_scarlett_master', 'GTAVI', 'GTA6')) {
         try {
             $procs = Get-Process -Name $procName -ErrorAction SilentlyContinue
             foreach ($p in $procs) {
                 if ($p.Path) {
                     $dir = Split-Path -Parent $p.Path
-                    if (Test-VodkaFolder $dir) { return $dir }
+                    if (Test-GameFolder $dir) { return $dir }
                     $parent = Split-Path -Parent $dir
-                    if (Test-VodkaFolder $parent) { return $parent }
+                    if (Test-GameFolder $parent) { return $parent }
                 }
             }
         } catch {}
     }
 
-    # 2. Chemins courants
+    # 2. Common GTA VI / VISE install paths
     $candidates = @(
-        "D:\VODKA",
-        "C:\VODKA",
-        "E:\VODKA",
-        "F:\VODKA",
-        "G:\VODKA",
-        "D:\Games\VODKA",
-        "C:\Games\VODKA",
-        (Join-Path $env:ProgramFiles "VODKA"),
-        (Join-Path $env:LOCALAPPDATA "VODKA"),
-        (Join-Path $env:USERPROFILE "Desktop\VODKA")
+        (Join-Path $env:ProgramFiles "Rockstar Games\Grand Theft Auto VI"),
+        (Join-Path ${env:ProgramFiles(x86)} "Steam\steamapps\common\Grand Theft Auto VI"),
+        (Join-Path $env:ProgramFiles "Epic Games\GTAVI"),
+        "C:\Games\Grand Theft Auto VI",
+        "D:\Games\Grand Theft Auto VI",
+        "C:\Games\GTA VI",
+        "D:\Games\GTA VI"
     )
     foreach ($c in $candidates) {
-        if (Test-VodkaFolder $c) { return $c }
+        if ($c -and (Test-GameFolder $c)) { return $c }
     }
 
-    # 3. Raccourcis Bureau / Menu Demarrer pointant vers Vodka
-    $shortcutDirs = @(
-        [Environment]::GetFolderPath('Desktop'),
-        [Environment]::GetFolderPath('CommonDesktopDirectory'),
-        [Environment]::GetFolderPath('StartMenu'),
-        [Environment]::GetFolderPath('CommonStartMenu')
-    )
-    try {
-        $wsh = New-Object -ComObject WScript.Shell
-        foreach ($sd in $shortcutDirs) {
-            if (-not $sd -or -not (Test-Path -LiteralPath $sd)) { continue }
-            $lnks = Get-ChildItem -LiteralPath $sd -Filter "*vodka*.lnk" -Recurse -ErrorAction SilentlyContinue
-            foreach ($lnk in $lnks) {
-                try {
-                    $target = $wsh.CreateShortcut($lnk.FullName).TargetPath
-                    if ($target) {
-                        $tdir = Split-Path -Parent $target
-                        if (Test-VodkaFolder $tdir) { return $tdir }
-                    }
-                } catch {}
+    # 3. Top-level scan on fixed drives (C-G) for any folder containing VISE
+    foreach ($drive in @('C:\', 'D:\', 'E:\', 'F:\', 'G:\')) {
+        if (-not (Test-Path -LiteralPath $drive)) { continue }
+        try {
+            $dirs = Get-ChildItem -LiteralPath $drive -Directory -ErrorAction SilentlyContinue
+            foreach ($d in $dirs) {
+                if (Test-GameFolder $d.FullName) { return $d.FullName }
             }
-        }
-    } catch {}
+            $gamesDir = Join-Path $drive "Games"
+            if (Test-Path -LiteralPath $gamesDir -PathType Container) {
+                $gdirs = Get-ChildItem -LiteralPath $gamesDir -Directory -ErrorAction SilentlyContinue
+                foreach ($gd in $gdirs) {
+                    if (Test-GameFolder $gd.FullName) { return $gd.FullName }
+                }
+            }
+        } catch {}
+    }
 
     return $null
 }
 
-$vodkaDir = Find-VodkaFolder
-if ($vodkaDir) {
-    Write-Host "[OK] Dossier Vodka detecte automatiquement : $vodkaDir" -ForegroundColor Green
+$gameDir = Find-GameFolder
+if ($gameDir) {
+    Write-Host "[OK] GTA VI / VISE game directory detected: $gameDir" -ForegroundColor Green
 } else {
-    Write-Host "[INFO] Dossier Vodka non detecte automatiquement." -ForegroundColor Yellow
+    Write-Host "[INFO] GTA VI / VISE game directory was not detected automatically." -ForegroundColor Yellow
     while ($true) {
-        $inputPath = Read-Host "Collez le chemin complet de votre dossier Vodka (ex: D:\VODKA) ou tapez Q pour quitter"
+        $inputPath = Read-Host "Enter the full path to your GTA VI game directory (where VISE is installed), or type Q to quit"
         if ($inputPath -match '^[qQ]$') { exit 0 }
         $inputPath = $inputPath.Trim().Trim('"')
         if (Test-Path -LiteralPath $inputPath -PathType Container) {
-            $vodkaDir = $inputPath
+            $gameDir = $inputPath
             break
         }
-        Write-Host "[ERREUR] Ce dossier n'existe pas : $inputPath" -ForegroundColor Red
+        Write-Host "[ERROR] Folder does not exist: $inputPath" -ForegroundColor Red
     }
 }
 
-# Verification de VISE (plugins\vise-luau.asi)
-$viseAsi = Join-Path $vodkaDir "plugins\vise-luau.asi"
+# Verify VISE 0.9+ (plugins\vise-luau.asi)
+$viseAsi = Join-Path $gameDir "plugins\vise-luau.asi"
 if (-not (Test-Path -LiteralPath $viseAsi)) {
     Write-Host ""
-    Write-Host "[ERREUR] VISE 0.9+ (plugins\vise-luau.asi) est introuvable dans : $vodkaDir" -ForegroundColor Red
-    Write-Host "Ce mod necessite VISE (Script Engine Luau pour GTA VI / Vodka)." -ForegroundColor Yellow
-    Write-Host "Installez d'abord VISE 0.9+ (ex: https://github.com/ragetools/vise), puis relancez Install.cmd." -ForegroundColor Yellow
+    Write-Host "[ERROR] VISE 0.9+ (plugins\vise-luau.asi) was not found in: $gameDir" -ForegroundColor Red
+    Write-Host "This mod requires VISE 0.9+ with the Luau runtime enabled." -ForegroundColor Yellow
+    Write-Host "Please install VISE 0.9+ first (https://github.com/ragetools/vise), then run Install.cmd again." -ForegroundColor Yellow
     exit 1
 }
 
-$scriptsDir = Join-Path $vodkaDir "scripts"
+$scriptsDir = Join-Path $gameDir "scripts"
 if (-not (Test-Path -LiteralPath $scriptsDir)) {
     New-Item -ItemType Directory -Path $scriptsDir -Force | Out-Null
 }
@@ -131,15 +121,15 @@ $destFile = Join-Path $scriptsDir "hideout_cooldown_reset.luau"
 Copy-Item -LiteralPath $sourceFile -Destination $destFile -Force
 
 Write-Host ""
-Write-Host "[SUCCES] Mod installe dans : $destFile" -ForegroundColor Green
-Write-Host "Aucun fichier systeme / DLL / plugin existant n'a ete modifie." -ForegroundColor DarkGray
+Write-Host "[SUCCESS] Mod installed to: $destFile" -ForegroundColor Green
+Write-Host "No existing game or mod files were modified." -ForegroundColor DarkGray
 Write-Host ""
-Write-Host "Utilisation en jeu :" -ForegroundColor Cyan
-Write-Host "  - PageUp   : Inspecter les planques en cooldown / dissoutes"
-Write-Host "  - PageDown : Reinitialiser toutes les planques dissoutes"
-Write-Host "  - Insert   : Menu VISE -> Extensions & Custom Menus -> Hideout Cooldown Reset"
+Write-Host "In-game usage:" -ForegroundColor Cyan
+Write-Host "  - PageUp   : Inspect cooling-down / disbanded hideouts"
+Write-Host "  - PageDown : Reset all disbanded hideouts"
+Write-Host "  - Insert   : VISE Menu -> Extensions & Custom Menus -> Hideout Cooldown Reset"
 Write-Host "               (Inspect / Reset Nearest Hideout / Reset All)"
 Write-Host ""
-Write-Host "Astuce : Apres un reset, eloignez-vous de 1 a 3 km puis revenez" -ForegroundColor Yellow
-Write-Host "         pour que le gang reapparaisse proprement." -ForegroundColor Yellow
+Write-Host "Tip: After resetting, move roughly 1-3 km away and come back" -ForegroundColor Yellow
+Write-Host "     so the gang respawns cleanly." -ForegroundColor Yellow
 exit 0

@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag (e.g. v1.0.1)"
+        description: "Release tag (e.g. v1.0.2)"
         required: true
-        default: "v1.0.1"
+        default: "v1.0.2"
   push:
     tags:
       - "v*"
@@ -47,7 +47,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           cat <<'EOF' > release_notes.md
-          Release **${RELEASE_TAG}** of **GTA VI Hideout Cooldown Reset** for Vodka + VISE 0.9+.
+          Release **${RELEASE_TAG}** of **GTA VI Hideout Cooldown Reset** for GTA VI (PC) + VISE 0.9+.
 
           ### Archive Contents
           - `Install.cmd` — 1-click automatic installer

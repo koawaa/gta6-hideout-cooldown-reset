@@ -1,6 +1,6 @@
 # GTA VI — Hideout Cooldown Reset (VISE)
 
-A standalone **VISE (Luau)** mod for **GTA VI PC (Vodka)** that lets you inspect and reset gang hideouts stuck in the **"Gang temporarily disbanded"** cooldown state on demand.
+A standalone **VISE (Luau)** mod for **GTA VI (PC)** that lets you inspect and reset gang hideouts stuck in the **"Gang temporarily disbanded"** cooldown state on demand.
 
 ---
 
@@ -19,7 +19,7 @@ Simply advancing the in-game clock does not reactivate it because the game enfor
 
 ## Requirements
 
-- **GTA VI PC** running via **Vodka**
+- **GTA VI (PC)**
 - **VISE 0.9+** with the Luau runtime enabled (`plugins\vise-luau.asi`)
 
 ---
@@ -31,8 +31,8 @@ Simply advancing the in-game clock does not reactivate it because the game enfor
 1. Download the latest `GTA6-Hideout-Cooldown-Reset-v*.zip` archive from [**Releases**](https://github.com/koawaa/gta6-hideout-cooldown-reset/releases).
 2. Extract the archive to a temporary folder.
 3. Double-click **`Install.cmd`**.
-   - Automatically detects your Vodka folder (running process, common paths, desktop shortcuts), verifies `plugins\vise-luau.asi`, and copies only `scripts\hideout_cooldown_reset.luau`.
-   - **No existing files** (`xinput1_4.dll`, `ViceHook.dll`, `Kerosene.asi`, `modmee.asi`, `vise.ini`) are modified.
+   - Automatically searches for your GTA VI game directory (where VISE is installed) or prompts you for its path, verifies `plugins\vise-luau.asi`, and installs only `scripts\hideout_cooldown_reset.luau`.
+   - Installation only adds its own script file and **does not modify any existing game or mod files**.
 
 ### Option 2 — Manual Install (Drag & Drop)
 
@@ -42,7 +42,7 @@ Copy the single script file:
 scripts/hideout_cooldown_reset.luau
 ```
 
-into your Vodka `scripts\` folder (for example, `D:\VODKA\scripts\hideout_cooldown_reset.luau`).  
+into the `scripts\` folder of your GTA VI game directory (where VISE is installed).  
 If the game is already running with `enable_luau_watch = true`, VISE hot-reloads the script automatically.
 
 ---
@@ -56,7 +56,7 @@ If the game is already running with `enable_luau_watch = true`, VISE hot-reloads
 | **`PageUp`** | **Inspect** disbanded / active cooldown hideouts (read-only; shows count plus remaining real-time & in-game timers) |
 | **`PageDown`** | **Reset all** disbanded / cooling-down hideouts |
 
-> `PageUp` and `PageDown` are used by default to avoid conflicts with Vodka (`F9` / `F10`), Kerosene, and VISE.
+> `PageUp` and `PageDown` are used by default to avoid conflicts with common game/launcher hotkeys (such as `F9` / `F10`) and the VISE overlay.
 
 ### VISE Menu (`Insert`)
 
@@ -97,10 +97,7 @@ Full list of Windows virtual-key codes: [Microsoft Virtual-Key Codes](https://le
 
 ## Save Safety & Backups
 
-- Before installing or testing any mod that modifies world state, always back up your save folder:
-  ```text
-  %APPDATA%\app.skuza.vodka\data\<your_id>\saves\
-  ```
+- Before installing or testing any mod that modifies world state, always back up your GTA VI saves folder.
 - The script **never** calls destructive natives (`_RESET_COMPOUND_SYSTEM`, `_GET_ALL_FACTION_TERRITORIES`).
 - Every native call is wrapped in `pcall`, and a compact before/after report is written to `scripts\.data\hideout_cooldown_reset.json` and `vise.log`.
 
