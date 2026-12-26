@@ -1,4 +1,1040 @@
-[... earlier output omitted: 1037 lines, 37699 characters dropped from the start ...]
+#ifdef _WIN32
+
+#include "cmv3/location_sort.hpp"
+#include "cmv3/menu_ext.hpp"
+#include "cmv3/overlay_config.hpp"
+#include "cmv3/persistence_loot.hpp"
+#include "scarlett_fitness.hpp"
+#include "win_memory.hpp"
+
+#include <vise.hpp>
+#include <vise_natives.hpp>
+
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+namespace {
+
+constexpr const char* kPluginName    = "Cooldown Manager v3.0";
+constexpr const char* kPluginVersion = "3.0.0";
+constexpr const char* kPluginAuthor  = "koawaa";
+
+constexpr uint32_t kDisbandFlagBit   = 10u;
+constexpr uint32_t kResetReasonHash  = 0x77E1632Du;
+constexpr size_t   kArrayDataOff     = 0x28u;
+constexpr size_t   kMetaSiteHashOff  = 0x28u;
+constexpr uint32_t kMaxCompounds     = 256u;
+constexpr size_t   kHideoutMenuSlots = 69u;
+constexpr size_t   kStoreMenuSlots   = 24u;
+constexpr float    kNearestRadiusM   = 150.0f;
+constexpr float    kHideoutRadiusM   = 500.0f;
+
+constexpr int32_t kLockBits[] = { 1, 7, 9, 10, 11, 17, 19 };
+
+struct StoreTypeProbe {
+    const char* name;
+    uint32_t hash;
+};
+
+constexpr StoreTypeProbe kStoreTypes[] = {
+    { "any",        0x00000000u },
+    { "doc_E347",   0xE347EC05u },
+    { "doc_A696",   0xA69609A4u },
+    { "store",      0x3DDBBB72u },
+    { "shop",       0xDBE4BF79u },
+    { "conv_store", 0x6DE5B7DAu },
+    { "247",        0x8682D33Fu },
+    { "gas",        0x0F37F58Fu },
+    { "bank",       0x3A15DB98u },
+};
+
+constexpr float kLootRadiusChoices[] = { 25.0f, 45.0f, 75.0f };
+constexpr const char* kLootRadiusLabels[] = { "25m", "45m (default)", "75m" };
+constexpr uint32_t kLootRadiusChoiceCount = 3u;
+
+// Aligned script struct buffer: +0x08 is 16-byte aligned (matches VISE Luau sbuf ABI).
+struct alignas(16) ScriptStructBuf {
+    uint8_t pad[8];
+    uint8_t data[256];
+};
+static_assert(offsetof(ScriptStructBuf, data) == 8u, "sbuf must sit 8 bytes past 16B boundary");
+
+struct alignas(16) NativeBuf256 {
+    uint8_t data[256];
+};
+
+enum class MenuView { Main, Hideouts, Stores, Loot, Gym };
+
+enum class ActionKind {
+    ResetNearest,
+    ResetAllHideouts,
+    RefreshLists,
+    ClearLootHere,
+    ResetHideoutSlot,
+    ResetStoreSlot,
+    ShowMain,
+    ShowHideouts,
+    ShowStores,
+    ShowLoot,
+    ShowGym,
+    StartRebind,
+};
+
+struct PendingAction {
+    ActionKind kind = ActionKind::RefreshLists;
+    size_t slot_index = 0;
+};
+
+// Global plugin state (owned on script tick thread unless noted)
+vise::Host g_host(nullptr);
+vise_handle_t g_tick_handle{};
+vise_handle_t g_hud_handle{};
+vise_handle_t g_key_handle{};
+bool g_has_hud = false;
+bool g_has_key = false;
+
+std::filesystem::path g_ini_path{};
+std::atomic<uint32_t> g_toggle_vk{cmv3::kDefaultToggleVk};
+std::atomic<float> g_ui_scale{cmv3::kDefaultUiScale};
+std::atomic<bool> g_overlay_open{false};
+std::atomic<bool> g_waiting_rebind{false};
+
+enum class KeyEvtKind { Toggle, Up, Down, Left, Right, Enter, Back, StartRebind, CompleteRebind, CancelRebind };
+struct KeyEvt { KeyEvtKind kind = KeyEvtKind::Toggle; uint32_t vk = 0; };
+std::mutex g_key_mutex{};
+std::vector<KeyEvt> g_key_events{};
+
+struct OverlayRow {
+    std::string left;
+    std::string right;
+    bool accent_right = false;
+    bool primary_action = false;
+    bool is_info = false;
+};
+
+struct OverlaySnapshot {
+    bool open = false;
+    bool waiting_rebind = false;
+    MenuView view = MenuView::Main;
+    size_t selected = 0;
+    std::string header_right = "v3.0";
+    std::string title = "COOLDOWN MANAGER";
+    std::string toggle_key_name = "PGUP";
+    std::string status_text = "Ready";
+    std::vector<OverlayRow> rows{};
+};
+
+std::mutex g_overlay_mutex{};
+OverlaySnapshot g_overlay_snap{};
+MenuView g_ov_view = MenuView::Main;
+size_t g_ov_selected = 0;
+std::string g_last_status = "Ready";
+double g_ov_refresh_ms = 0.0;
+cmv3::WinMemory g_mem{};
+cmv3::GameImageInfo g_image{};
+bool g_persistence_ready = false;
+
+// Options
+std::atomic<bool> g_opt_respawn_loot{true};
+std::atomic<bool> g_opt_no_gym_cooldown{false};
+std::atomic<int32_t> g_opt_loot_radius_idx{1}; // 45m
+
+// Pillar 4 (No Gym Cooldown)
+cmv3::HeapRegion g_gym_heap{};
+ngc::PluginConfig g_gym_cfg{};
+std::vector<ngc::ControllerHandle> g_gym_controllers{};
+double g_gym_accum_ms = 0.0;
+double g_gym_rediscover_cooldown_ms = 0.0;
+
+// Cached world lists
+std::vector<cmv3::CompoundEntry> g_compounds{};
+std::unordered_map<uint32_t, uint32_t> g_site_to_compound{};
+bool g_compounds_meta_loaded = false;
+std::vector<cmv3::StoreSiteEntry> g_stores{};
+
+// Pending menu actions (thread-safe queue drained in on_tick)
+std::mutex g_action_mutex{};
+std::vector<PendingAction> g_pending_actions{};
+
+// Menu extension state
+const cmv3::vise_menu_ext_v1* g_menu_ext = nullptr;
+bool g_menu_attached = false;
+bool g_menu_was_open = false;
+double g_menu_retry_ms = 0.0;
+double g_menu_refresh_ms = 0.0;
+
+std::vector<cmv3::vise_menu_ext_handle_t> g_submenu_handles{};
+std::vector<cmv3::vise_menu_ext_handle_t> g_item_handles{};
+
+cmv3::vise_menu_ext_handle_t g_h_status_main = 0;
+cmv3::vise_menu_ext_handle_t g_h_rebind = 0;
+cmv3::vise_menu_ext_handle_t g_h_status_hideouts = 0;
+cmv3::vise_menu_ext_handle_t g_h_status_stores = 0;
+cmv3::vise_menu_ext_handle_t g_h_toggle_loot_main = 0;
+cmv3::vise_menu_ext_handle_t g_h_toggle_loot_opt = 0;
+cmv3::vise_menu_ext_handle_t g_h_toggle_gym_main = 0;
+cmv3::vise_menu_ext_handle_t g_h_toggle_gym_opt = 0;
+cmv3::vise_menu_ext_handle_t g_h_list_radius_main = 0;
+cmv3::vise_menu_ext_handle_t g_h_list_radius_opt = 0;
+cmv3::vise_menu_ext_handle_t g_h_info_image = 0;
+cmv3::vise_menu_ext_handle_t g_h_info_p3 = 0;
+cmv3::vise_menu_ext_handle_t g_h_info_p4 = 0;
+
+MenuView g_menu_view = MenuView::Main;
+cmv3::vise_menu_ext_handle_t g_h_nav_hideouts = 0;
+cmv3::vise_menu_ext_handle_t g_h_nav_stores = 0;
+cmv3::vise_menu_ext_handle_t g_h_nav_loot = 0;
+cmv3::vise_menu_ext_handle_t g_h_nav_gym = 0;
+cmv3::vise_menu_ext_handle_t g_h_reset_cooldowns = 0;
+cmv3::vise_menu_ext_handle_t g_h_back = 0;
+cmv3::vise_menu_ext_handle_t g_h_reset_all = 0;
+cmv3::vise_menu_ext_handle_t g_h_clear_loot_now = 0;
+
+std::array<cmv3::vise_menu_ext_handle_t, kHideoutMenuSlots> g_hideout_row_handles{};
+std::array<cmv3::vise_menu_ext_handle_t, kStoreMenuSlots> g_store_row_handles{};
+std::array<size_t, kHideoutMenuSlots> g_hideout_slot_ids{};
+std::array<size_t, kStoreMenuSlots> g_store_slot_ids{};
+
+// ----------------------------------------------------------------------------
+// Logging & Formatting
+// ----------------------------------------------------------------------------
+
+void log_msg(vise_log_level_t level, const std::string& msg) {
+    if (g_host) {
+        g_host.log(level, "[CooldownMgrV3] " + msg);
+    }
+}
+
+const char* known_place_name(uint32_t h) {
+    switch (h) {
+    case 0x21069D86u: return "247 - Emerald Springs";
+    case 0xC04F4C4Eu: return "247 - Emerald Springs";
+    case 0xAAC2BAFBu: return "Gas Station Meth Front";
+    default: return nullptr;
+    }
+}
+
+std::string place_label(uint32_t primary, uint32_t secondary, const char* kind, size_t index) {
+    if (const char* n = known_place_name(primary)) return n;
+    if (const char* n = known_place_name(secondary)) return n;
+    const uint32_t id = primary != 0u ? primary : secondary;
+    if (index > 0u) {
+        std::string out = std::string(kind) + " #" + std::to_string(index) + " (0x";
+        char hx[16]{};
+        std::snprintf(hx, sizeof(hx), "%08X", id);
+        out += hx;
+        out += ")";
+        return out;
+    }
+    std::string out = std::string(kind) + " (0x";
+    char hx[16]{};
+    std::snprintf(hx, sizeof(hx), "%08X", id);
+    out += hx;
+    out += ")";
+    return out;
+}
+
+std::string hex32(uint32_t v) {
+    char buf[16]{};
+    std::snprintf(buf, sizeof(buf), "0x%08X", v);
+    return std::string(buf);
+}
+
+std::string hex64(uint64_t v) {
+    char buf[24]{};
+    std::snprintf(buf, sizeof(buf), "0x%016llX", static_cast<unsigned long long>(v));
+    return std::string(buf);
+}
+
+std::string fmt_dist(float d) {
+    if (!std::isfinite(d)) return "?m";
+    char buf[24]{};
+    if (d < 1000.0f) {
+        std::snprintf(buf, sizeof(buf), "%.0fm", d);
+    } else {
+        std::snprintf(buf, sizeof(buf), "%.2fkm", d / 1000.0f);
+    }
+    return std::string(buf);
+}
+
+void set_info_safe(cmv3::vise_menu_ext_handle_t h, const std::string& text) {
+    if (h != 0 && cmv3::menu_ext_has_abi_1_2(g_menu_ext)) {
+        std::string clipped = text.size() > 115u ? text.substr(0, 112u) + "..." : text;
+        g_menu_ext->set_info_text(h, clipped.c_str());
+    }
+}
+
+void rebuild_overlay_snapshot();
+
+std::filesystem::path get_self_directory() {
+    HMODULE self = nullptr;
+    if (GetModuleHandleExA(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCSTR>(&get_self_directory),
+            &self) && self != nullptr) {
+        char buf[MAX_PATH]{};
+        if (GetModuleFileNameA(self, buf, sizeof(buf)) > 0) {
+            return std::filesystem::path(buf).parent_path();
+        }
+    }
+    return std::filesystem::current_path();
+}
+
+void save_overlay_ini() {
+    if (g_ini_path.empty()) return;
+    std::ofstream ofs(g_ini_path, std::ios::trunc);
+    if (ofs) {
+        cmv3::OverlayConfig cfg{ g_toggle_vk.load(std::memory_order_relaxed), g_ui_scale.load(std::memory_order_relaxed) };
+        ofs << cmv3::format_overlay_ini(cfg);
+    }
+}
+
+void load_or_create_overlay_ini() {
+    g_ini_path = get_self_directory() / "cooldown_manager_v3.ini";
+    std::ifstream ifs(g_ini_path);
+    if (ifs) {
+        std::string text((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+        const auto cfg = cmv3::parse_overlay_ini(text);
+        g_toggle_vk.store(cfg.toggle_vk, std::memory_order_relaxed);
+        g_ui_scale.store(cfg.ui_scale, std::memory_order_relaxed);
+    } else {
+        g_toggle_vk.store(cmv3::kDefaultToggleVk, std::memory_order_relaxed);
+        save_overlay_ini();
+    }
+    log_msg(VISE_LOG_INFO, "Overlay hotkey=" + cmv3::vk_to_name(g_toggle_vk.load(std::memory_order_relaxed)) +
+        " (ini: " + g_ini_path.string() + ")");
+}
+
+void set_status(const std::string& text) {
+    g_last_status = text;
+    set_info_safe(g_h_status_main, text);
+    set_info_safe(g_h_status_hideouts, text);
+    set_info_safe(g_h_status_stores, text);
+    log_msg(VISE_LOG_INFO, text);
+    rebuild_overlay_snapshot();
+}
+
+float current_loot_radius() noexcept {
+    int32_t idx = g_opt_loot_radius_idx.load(std::memory_order_relaxed);
+    if (idx < 0 || idx >= static_cast<int32_t>(kLootRadiusChoiceCount)) idx = 1;
+    return kLootRadiusChoices[idx];
+}
+
+// ----------------------------------------------------------------------------
+// Native wrappers
+// ----------------------------------------------------------------------------
+
+bool get_player_ped(vise::NativeHandle& out_ped) {
+    if (!g_host || !g_host.has_natives()) return false;
+    vise::NativeCall call;
+    if (g_host.invoke_native(vise::natives::PLAYER::PLAYER_PED_ID, call) != VISE_OK) return false;
+    out_ped = call.return_handle();
+    return out_ped.valid();
+}
+
+bool get_player_pos(cmv3::Pos3& out_pos) {
+    vise::NativeHandle ped{};
+    if (!get_player_ped(ped)) return false;
+    vise::NativeCall call;
+    call.push_handle(ped);
+    call.push_bool(true);
+    if (g_host.invoke_native(vise::natives::ENTITY::GET_ENTITY_COORDS, call) != VISE_OK) return false;
+    const vise::Vec3 v = call.return_vec3();
+    out_pos = cmv3::Pos3{v.x, v.y, v.z};
+    return cmv3::is_finite_pos(out_pos);
+}
+
+bool get_player_interior(int32_t& out_interior) {
+    vise::NativeHandle ped{};
+    if (!get_player_ped(ped)) return false;
+    vise::NativeCall call;
+    call.push_handle(ped);
+    if (g_host.invoke_native(vise::natives::INTERIOR::GET_INTERIOR_FROM_ENTITY, call) != VISE_OK) return false;
+    out_interior = call.return_i32();
+    return true;
+}
+
+bool get_game_timer(int32_t& out_gt) {
+    vise::NativeCall call;
+    if (g_host.invoke_native(vise::natives::MISC::GET_GAME_TIMER, call) != VISE_OK) return false;
+    out_gt = call.return_i32();
+    return true;
+}
+
+bool get_base_year_sec(int32_t& out_sec) {
+    vise::NativeCall call;
+    if (g_host.invoke_native(vise::natives::CLOCK::_GET_SECONDS_SINCE_BASE_YEAR, call) != VISE_OK) return false;
+    out_sec = call.return_i32();
+    return true;
+}
+
+uint32_t find_nearest_robbery_site(const cmv3::Pos3& pos, float radius) {
+    vise::NativeCall call;
+    call.push_vec3(vise::Vec3{pos.x, pos.y, pos.z});
+    call.push_f32(radius);
+    call.push_bool(false);
+    call.push_bool(false);
+    if (g_host.invoke_native(vise::natives::SCRIPT::_GET_NEAREST_ROBBERY_SITE, call) != VISE_OK) return 0u;
+    return call.return_u32();
+}
+
+uint32_t find_closest_location_of_type(const cmv3::Pos3& pos, float radius, uint32_t type_hash) {
+    vise::NativeCall call;
+    call.push_vec3(vise::Vec3{pos.x, pos.y, pos.z});
+    call.push_f32(radius);
+    call.push_u32(type_hash);
+    if (g_host.invoke_native(vise::natives::MISC::_FIND_CLOSEST_LOCATION_OF_TYPE, call) != VISE_OK) return 0u;
+    return call.return_u32();
+}
+
+bool get_named_robbery_site_info(uint32_t site_hash, cmv3::Pos3& out_pos, bool& out_has_pos, int32_t& out_state) {
+    out_has_pos = false;
+    out_state = -1;
+    if (site_hash == 0u) return false;
+    ScriptStructBuf sbuf{};
+    vise::NativeCall call;
+    call.push_u32(site_hash);
+    call.push_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sbuf.data)));
+    if (g_host.invoke_native(vise::natives::SCRIPT::_GET_NAMED_ROBBERY_SITE_INFO, call) != VISE_OK) return false;
+    if (!call.return_bool()) return false;
+
+    std::memcpy(&out_state, sbuf.data + 0x1Cu, sizeof(int32_t));
+    cmv3::Pos3 candidate{};
+    std::memcpy(&candidate.x, sbuf.data + 0x08u, sizeof(float));
+    std::memcpy(&candidate.y, sbuf.data + 0x0Cu, sizeof(float));
+    std::memcpy(&candidate.z, sbuf.data + 0x10u, sizeof(float));
+    if (cmv3::is_plausible_world_coord(candidate)) {
+        out_pos = candidate;
+        out_has_pos = true;
+    }
+    return true;
+}
+
+bool extract_plausible_pos_from_buf(const uint8_t* data, size_t len, cmv3::Pos3& out_pos) {
+    constexpr size_t kOffsets[] = { 0x00u, 0x08u, 0x10u, 0x18u, 0x20u, 0x30u, 0x38u, 0x40u };
+    for (size_t off : kOffsets) {
+        if (off + 12u > len) continue;
+        cmv3::Pos3 p{};
+        std::memcpy(&p.x, data + off, sizeof(float));
+        std::memcpy(&p.y, data + off + 4u, sizeof(float));
+        std::memcpy(&p.z, data + off + 8u, sizeof(float));
+        if (cmv3::is_plausible_world_coord(p)) {
+            out_pos = p;
+            return true;
+        }
+    }
+    return false;
+}
+
+// ----------------------------------------------------------------------------
+// Pillar 3 — Surgical Tabletop Container Loot Respawn
+// ----------------------------------------------------------------------------
+
+void init_persistence_pillar() {
+    g_image = cmv3::WinMemory::find_game_image_info();
+    const uint64_t remove_addr = g_image.base + cmv3::PersistenceRvas::kRemoveEntityFnRva;
+    const bool size_ok = g_image.base >= 0x10000ull && g_image.size >= cmv3::PersistenceRvas::kMinImageSize;
+    const bool exec_ok = size_ok && cmv3::WinMemory::is_executable_address(remove_addr);
+    g_persistence_ready = size_ok && exec_ok;
+
+    log_msg(VISE_LOG_INFO,
+        "Image base=" + hex64(g_image.base) +
+        " size=" + hex64(g_image.size) +
+        (g_image.is_larp_dll ? " (larp-image)" : " (main-exe)") +
+        " Pillar3=" + (g_persistence_ready ? "READY" : "DISABLED"));
+}
+
+cmv3::PersistenceClearResult run_tabletop_loot_clear(const cmv3::Pos3& center) {
+    cmv3::PersistenceClearResult out{};
+    if (!g_opt_respawn_loot.load(std::memory_order_relaxed)) {
+        out.ok = true;
+        return out;
+    }
+    if (!g_persistence_ready) {
+        init_persistence_pillar();
+    }
+    if (!g_persistence_ready) {
+        out.error = "Pillar 3 disabled (game image mismatch)";
+        return out;
+    }
+
+    const uint64_t remove_fn_addr = g_image.base + cmv3::PersistenceRvas::kRemoveEntityFnRva;
+    const float radius = current_loot_radius();
+    out = cmv3::clear_persisted_entities_in_radius(
+        g_mem,
+        g_image.base,
+        g_image.size,
+        center,
+        radius,
+        [remove_fn_addr](uint64_t guid) -> bool {
+            return cmv3::WinMemory::guarded_remove_persisted_entity(remove_fn_addr, guid);
+        });
+
+    if (out.ok) {
+        log_msg(VISE_LOG_INFO,
+            "Pillar3 loot clear r=" + fmt_dist(radius) +
+            " matched=" + std::to_string(out.matched) +
+            " removed=" + std::to_string(out.removed) +
+            " failed=" + std::to_string(out.failed_calls));
+    } else {
+        log_msg(VISE_LOG_WARN, "Pillar3 skipped: " + out.error);
+    }
+    return out;
+}
+
+// ----------------------------------------------------------------------------
+// Pillar 1 — Hideouts / Compounds (69 compounds)
+// ----------------------------------------------------------------------------
+
+std::vector<uint32_t> list_compound_hashes() {
+    std::vector<uint32_t> out;
+    if (!g_host || !g_host.has_natives()) return out;
+
+    vise::NativeCall call;
+    if (g_host.invoke_native(vise::natives::MISC::_GET_ALL_TERRITORY_DATA, call) != VISE_OK) return out;
+    const uint64_t ptr = call.return_u64();
+    if (ptr < 0x10000ull) return out;
+
+    uint8_t hdr[kArrayDataOff]{};
+    if (!g_mem.read_bytes(ptr, hdr, sizeof(hdr))) return out;
+
+    uint32_t count = 0;
+    uint32_t esz = 0;
+    std::memcpy(&count, hdr + 0x08u, sizeof(uint32_t));
+    std::memcpy(&esz, hdr + 0x10u, sizeof(uint32_t));
+    if (esz == 0u) esz = 4u;
+    if (esz < 4u || esz > 4096u || (esz % 4u) != 0u) return out;
+
+    const uint32_t n = std::min(count, kMaxCompounds);
+    if (n == 0u) return out;
+
+    std::vector<uint8_t> raw(static_cast<size_t>(n) * esz);
+    if (!g_mem.read_bytes(ptr + kArrayDataOff, raw.data(), raw.size())) return out;
+
+    out.reserve(n);
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t h = 0;
+        std::memcpy(&h, raw.data() + static_cast<size_t>(i) * esz, sizeof(uint32_t));
+        if (h != 0u) out.push_back(h);
+    }
+    return out;
+}
+
+void read_compound_state(cmv3::CompoundEntry& e, int32_t gt, int32_t base_sec) {
+    e.bit10 = false;
+    e.looted = false;
+    e.rec = 0;
+    e.rst = 0;
+    e.on_cooldown = false;
+
+    {
+        vise::NativeCall call;
+        call.push_u32(e.hash);
+        call.push_i32(static_cast<int32_t>(kDisbandFlagBit));
+        if (g_host.invoke_native(vise::natives::MISC::_IS_STATE_FLAG_OF_COMPOUND_SET, call) == VISE_OK) {
+            e.bit10 = call.return_bool();
+        }
+    }
+    {
+        vise::NativeCall call;
+        call.push_u32(e.hash);
+        if (g_host.invoke_native(vise::natives::MISC::_GET_LOOTED_FLAGS_OF_COMPOUND, call) == VISE_OK) {
+            e.looted = call.return_bool();
+        }
+    }
+    {
+        vise::NativeCall call;
+        call.push_u32(e.hash);
+        if (g_host.invoke_native(vise::natives::MISC::_GET_RECOVERY_TIME_OF_COMPOUND, call) == VISE_OK) {
+            e.rec = call.return_i32();
+        }
+    }
+    {
+        vise::NativeCall call;
+        call.push_u32(e.hash);
+        if (g_host.invoke_native(vise::natives::MISC::_GET_RESET_TIME_OF_COMPOUND, call) == VISE_OK) {
+            e.rst = call.return_i32();
+        }
+    }
+
+    int32_t cd_rem = 0;
+    {
+        alignas(16) int32_t cd_buf[4]{};
+        vise::NativeCall call;
+        call.push_u32(e.hash);
+        call.push_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cd_buf)));
+        if (g_host.invoke_native(vise::natives::MISC::_TRY_GET_COOLDOWN_EXPIRY_TIME, call) == VISE_OK &&
+            call.return_bool()) {
+            if (cd_buf[0] > gt) cd_rem = (cd_buf[0] - gt) / 1000;
+        }
+    }
+
+    const bool rec_active = (e.rec > 0 && base_sec > 0 && e.rec > base_sec);
+    const bool rst_active = (e.rst > 0 && base_sec > 0 && e.rst > base_sec);
+    e.on_cooldown = e.bit10 || e.looted || cd_rem > 0 || rec_active || rst_active;
+}
+
+void ensure_compounds_loaded() {
+    if (g_compounds_meta_loaded && !g_compounds.empty()) return;
+    const auto hashes = list_compound_hashes();
+    if (hashes.empty()) return;
+
+    g_compounds.clear();
+    g_site_to_compound.clear();
+    g_compounds.reserve(hashes.size());
+
+    NativeBuf256 meta_buf{};
+    for (uint32_t ch : hashes) {
+        cmv3::CompoundEntry entry{};
+        entry.hash = ch;
+
+        std::memset(meta_buf.data, 0, sizeof(meta_buf.data));
+        vise::NativeCall call;
+        call.push_u32(ch);
+        call.push_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(meta_buf.data)));
+        if (g_host.invoke_native(vise::natives::MISC::_GET_METADATA_OF_COMPOUND, call) == VISE_OK &&
+            call.return_bool()) {
+            uint32_t sh = 0;
+            std::memcpy(&sh, meta_buf.data + kMetaSiteHashOff, sizeof(uint32_t));
+            entry.site_hash = sh;
+            if (sh != 0u) {
+                g_site_to_compound[sh] = ch;
+                int32_t st = -1;
+                if (get_named_robbery_site_info(sh, entry.pos, entry.has_pos, st) && entry.has_pos) {
+                    // Got exact site coordinates
+                }
+            }
+            if (!entry.has_pos) {
+                entry.has_pos = extract_plausible_pos_from_buf(meta_buf.data, sizeof(meta_buf.data), entry.pos);
+            }
+        }
+        g_compounds.push_back(entry);
+    }
+
+    g_compounds_meta_loaded = true;
+    log_msg(VISE_LOG_INFO, "Loaded " + std::to_string(g_compounds.size()) +
+        " compounds (" + std::to_string(g_site_to_compound.size()) + " linked to robbery sites).");
+}
+
+// Exact 5-step Rockstar compound reset sequence (from Hideout Cooldown Reset v2.0.0)
+bool reset_one_compound(uint32_t hash) {
+    if (hash == 0u || !g_host || !g_host.has_natives()) return false;
+
+    int32_t gt = 0;
+    (void)get_game_timer(gt);
+
+    // 1. Expire RT cooldown if active
+    {
+        alignas(16) int32_t cd_buf[4]{};
+        vise::NativeCall q;
+        q.push_u32(hash);
+        q.push_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(cd_buf)));
+        if (g_host.invoke_native(vise::natives::MISC::_TRY_GET_COOLDOWN_EXPIRY_TIME, q) == VISE_OK &&
+            q.return_bool() && cd_buf[0] > gt) {
+            vise::NativeCall s;
+            s.push_u32(hash);
+            s.push_i32(gt);
+            (void)g_host.invoke_native(vise::natives::MISC::_SET_COOLDOWN_EXPIRY_TIME, s);
+        }
+    }
+
+    // 2. Clear in-game recovery time
+    {
+        vise::NativeCall call;
+        call.push_u32(hash);
+        call.push_i32(0);
+        (void)g_host.invoke_native(vise::natives::MISC::_SET_RECOVERY_TIME_OF_COMPOUND, call);
+    }
+
+    // 3. Clear scheduled reset time
+    {
+        vise::NativeCall call;
+        call.push_u32(hash);
+        call.push_i32(0);
+        (void)g_host.invoke_native(vise::natives::MISC::_SET_SCHEDULED_RESET_TIME_OF_COMPOUND, call);
+    }
+
+    // 4. Clear looted flags
+    {
+        vise::NativeCall call;
+        call.push_u32(hash);
+        call.push_u32(0u);
+        (void)g_host.invoke_native(vise::natives::MISC::_SET_LOOTED_FLAGS_OF_COMPOUND, call);
+    }
+
+    // 5. Clear disbanded state flag bit 10 with Rockstar reason hash 0x77E1632D
+    {
+        vise::NativeCall call;
+        call.push_u32(hash);
+        call.push_i32(static_cast<int32_t>(kDisbandFlagBit));
+        call.push_bool(false);
+        call.push_u32(kResetReasonHash);
+        (void)g_host.invoke_native(vise::natives::MISC::_SET_STATE_FLAG_OF_COMPOUND, call);
+    }
+
+    return true;
+}
+
+// ----------------------------------------------------------------------------
+// Pillar 2 — Stores / Banks / Jewelry (Content Locations + Robbery Sites)
+// ----------------------------------------------------------------------------
+
+void clear_content_location_flags(uint32_t loc) {
+    if (loc == 0u) return;
+
+    int32_t flags = 0;
+    {
+        vise::NativeCall call;
+        call.push_u32(loc);
+        if (g_host.invoke_native(vise::natives::MISC::_GET_STATE_FLAGS_OF_CONTENT_LOCATION, call) == VISE_OK) {
+            flags = call.return_i32();
+        }
+    }
+
+    if (flags != 0) {
+        for (int32_t bit : kLockBits) {
+            if ((flags & (1 << bit)) != 0) {
+                vise::NativeCall call;
+                call.push_u32(loc);
+                call.push_i32(bit);
+                (void)g_host.invoke_native(vise::natives::MISC::_CLEAR_STATE_FLAG_OF_CONTENT_LOCATION, call);
+            }
+        }
+    }
+
+    {
+        vise::NativeCall call;
+        call.push_u32(loc);
+        call.push_bool(false);
+        (void)g_host.invoke_native(vise::natives::MISC::_SET_UNAVAILABLE_CONTENT_LOCATION, call);
+    }
+    {
+        vise::NativeCall call;
+        call.push_u32(loc);
+        (void)g_host.invoke_native(vise::natives::MISC::_REQUEST_UPDATE_CONTENT_LOCATION, call);
+    }
+}
+
+struct StoreResetOutcome {
+    bool refused_interior = false;
+    bool did_anything = false;
+};
+
+// Proven in-game working 4-step sequence (verified twice at 247 - Emerald Springs)
+StoreResetOutcome reset_store_and_site(uint32_t loc_hash, uint32_t site_hash) {
+    StoreResetOutcome res{};
+    if (loc_hash == 0u && site_hash == 0u) return res;
+
+    // Mandatory interior safety guard
+    int32_t interior = -1;
+    if (!get_player_interior(interior) || interior != 0) {
+        res.refused_interior = true;
+        return res;
+    }
+
+    // Step 1: Clear Content Location lockdown bits + unavailable + request update
+    if (loc_hash != 0u) {
+        clear_content_location_flags(loc_hash);
+    }
+    if (site_hash != 0u && site_hash != loc_hash) {
+        clear_content_location_flags(site_hash);
+    }
+
+    // Step 2: Clear forced events on both hashes
+    if (loc_hash != 0u) {
+        vise::NativeCall call;
+        call.push_u32(loc_hash);
+        (void)g_host.invoke_native(vise::natives::MISC::_CLEAR_FORCED_EVENT, call);
+    }
+    if (site_hash != 0u && site_hash != loc_hash) {
+        vise::NativeCall call;
+        call.push_u32(site_hash);
+        (void)g_host.invoke_native(vise::natives::MISC::_CLEAR_FORCED_EVENT, call);
+    }
+
+    // Step 3 & 4: Robbery site state = 0 + _FORCE_RESET_ROBBERY_SITE(site, true, false, true)
+    // NEVER pass 0 to _FORCE_RESET_ROBBERY_SITE!
+    if (site_hash != 0u) {
+        {
+            vise::NativeCall call;
+            call.push_u32(site_hash);
+            call.push_i32(0);
+            (void)g_host.invoke_native(vise::natives::SCRIPT::_SET_ROBBERY_SITE_STATE, call);
+        }
+        {
+            vise::NativeCall call;
+            call.push_u32(site_hash);
+            call.push_bool(true);
+            call.push_bool(false);
+            call.push_bool(true);
+            (void)g_host.invoke_native(vise::natives::SCRIPT::_FORCE_RESET_ROBBERY_SITE, call);
+        }
+    }
+
+    res.did_anything = true;
+    return res;
+}
+
+uint32_t detect_closest_content_location(const cmv3::Pos3& pos, float radius) {
+    for (const auto& probe : kStoreTypes) {
+        const uint32_t h = find_closest_location_of_type(pos, radius, probe.hash);
+        if (h != 0u) return h;
+    }
+    return 0u;
+}
+
+// ----------------------------------------------------------------------------
+// Dynamic Refresh & Sorting (Hideouts + Stores/Banks/Jewelry)
+// ----------------------------------------------------------------------------
+
+void set_row_visible(cmv3::vise_menu_ext_handle_t h, bool visible) {
+    if (h != 0 && cmv3::menu_ext_has_abi_1_2(g_menu_ext)) {
+        g_menu_ext->set_visible(h, visible ? 1 : 0);
+    }
+}
+
+void apply_menu_view() {
+    if (!cmv3::menu_ext_has_abi_1_2(g_menu_ext)) return;
+    const bool main = g_menu_view == MenuView::Main;
+    set_row_visible(g_h_nav_hideouts, main);
+    set_row_visible(g_h_nav_stores, main);
+    set_row_visible(g_h_nav_loot, main);
+    set_row_visible(g_h_nav_gym, main);
+    set_row_visible(g_h_reset_cooldowns, main);
+    set_row_visible(g_h_rebind, main);
+    set_row_visible(g_h_back, !main);
+    set_row_visible(g_h_reset_all, g_menu_view == MenuView::Hideouts);
+    for (size_t i = 0; i < kHideoutMenuSlots; ++i) {
+        set_row_visible(g_hideout_row_handles[i], g_menu_view == MenuView::Hideouts && i < g_compounds.size());
+    }
+    for (size_t i = 0; i < kStoreMenuSlots; ++i) {
+        set_row_visible(g_store_row_handles[i], g_menu_view == MenuView::Stores && i < g_stores.size());
+    }
+    set_row_visible(g_h_toggle_loot_opt, g_menu_view == MenuView::Loot);
+    set_row_visible(g_h_list_radius_opt, g_menu_view == MenuView::Loot);
+    set_row_visible(g_h_clear_loot_now, g_menu_view == MenuView::Loot);
+    set_row_visible(g_h_info_p3, g_menu_view == MenuView::Loot);
+    set_row_visible(g_h_toggle_gym_opt, g_menu_view == MenuView::Gym);
+    set_row_visible(g_h_info_p4, g_menu_view == MenuView::Gym);
+    set_row_visible(g_h_status_main, true);
+}
+
+void refresh_all_lists() {
+    if (!g_host || !g_host.has_natives()) return;
+    ensure_compounds_loaded();
+
+    cmv3::Pos3 player_pos{};
+    const bool has_pos = get_player_pos(player_pos);
+    int32_t gt = 0;
+    int32_t base_sec = 0;
+    (void)get_game_timer(gt);
+    (void)get_base_year_sec(base_sec);
+
+    uint32_t nearest_site = 0u;
+    uint32_t nearest_compound = 0u;
+    uint32_t nearest_loc = 0u;
+
+    if (has_pos) {
+        nearest_site = find_nearest_robbery_site(player_pos, kHideoutRadiusM);
+        if (nearest_site != 0u) {
+            auto it = g_site_to_compound.find(nearest_site);
+            if (it != g_site_to_compound.end()) {
+                nearest_compound = it->second;
+            }
+        }
+        nearest_loc = detect_closest_content_location(player_pos, kNearestRadiusM);
+    }
+
+    // Refresh compound states & sort by distance
+    for (auto& c : g_compounds) {
+        read_compound_state(c, gt, base_sec);
+    }
+    cmv3::update_and_sort_compounds(g_compounds, player_pos, has_pos, nearest_compound);
+
+    // Build Stores / Banks / Jewelry list from:
+    // (a) nearby Content Locations across verified type probes
+    // (b) currently loaded Robbery Sites (_GET_LOADED_ROBBERY_SITE_COUNT / _INFO)
+    // (c) compound-linked Robbery Sites with known coordinates
+    g_stores.clear();
+    std::unordered_set<uint32_t> seen_sites;
+    std::unordered_set<uint32_t> seen_locs;
+
+    if (has_pos) {
+        const uint32_t close_site = find_nearest_robbery_site(player_pos, kNearestRadiusM);
+        for (const auto& probe : kStoreTypes) {
+            const uint32_t loc = find_closest_location_of_type(player_pos, kNearestRadiusM, probe.hash);
+            if (loc != 0u && seen_locs.insert(loc).second) {
+                cmv3::StoreSiteEntry e{};
+                e.loc_hash = loc;
+                e.site_hash = (loc == nearest_loc) ? close_site : 0u;
+                e.tag = std::string("Loc:") + probe.name;
+                e.pos = player_pos;
+                e.has_pos = true;
+                if (e.site_hash != 0u) {
+                    cmv3::Pos3 sp{};
+                    bool has_sp = false;
+                    (void)get_named_robbery_site_info(e.site_hash, sp, has_sp, e.site_state);
+                    if (has_sp) e.pos = sp;
+                    seen_sites.insert(e.site_hash);
+                }
+                {
+                    vise::NativeCall fc;
+                    fc.push_u32(loc);
+                    if (g_host.invoke_native(vise::natives::MISC::_GET_STATE_FLAGS_OF_CONTENT_LOCATION, fc) == VISE_OK) {
+                        e.loc_flags = fc.return_i32();
+                        e.has_loc_flags = true;
+                    }
+                    vise::NativeCall uc;
+                    uc.push_u32(loc);
+                    if (g_host.invoke_native(vise::natives::MISC::_IS_UNAVAILABLE_CONTENT_LOCATION, uc) == VISE_OK) {
+                        e.unavailable = uc.return_bool();
+                    }
+                }
+                g_stores.push_back(std::move(e));
+            }
+        }
+    }
+
+    // Loaded robbery sites
+    {
+        vise::NativeCall cnt_call;
+        if (g_host.invoke_native(vise::natives::SCRIPT::_GET_LOADED_ROBBERY_SITE_COUNT, cnt_call) == VISE_OK) {
+            const int32_t cnt = std::min(cnt_call.return_i32(), 64);
+            for (int32_t i = 0; i < cnt; ++i) {
+                ScriptStructBuf sbuf{};
+                vise::NativeCall ic;
+                ic.push_i32(i);
+                ic.push_u64(static_cast<uint64_t>(reinterpret_cast<uintptr_t>(sbuf.data)));
+                if (g_host.invoke_native(vise::natives::SCRIPT::_GET_LOADED_ROBBERY_SITE_INFO, ic) == VISE_OK &&
+                    ic.return_bool()) {
+                    uint32_t sh = 0;
+                    int32_t st = -1;
+                    std::memcpy(&sh, sbuf.data + 0x18u, sizeof(uint32_t));
+                    std::memcpy(&st, sbuf.data + 0x1Cu, sizeof(int32_t));
+                    if (sh != 0u && seen_sites.insert(sh).second) {
+                        cmv3::StoreSiteEntry e{};
+                        e.site_hash = sh;
+                        e.site_state = st;
+                        e.tag = g_site_to_compound.count(sh) ? "LoadedSite+Hideout" : "LoadedSite";
+                        cmv3::Pos3 sp{};
+                        std::memcpy(&sp.x, sbuf.data + 0x08u, sizeof(float));
+                        std::memcpy(&sp.y, sbuf.data + 0x0Cu, sizeof(float));
+                        std::memcpy(&sp.z, sbuf.data + 0x10u, sizeof(float));
+                        if (cmv3::is_plausible_world_coord(sp)) {
+                            e.pos = sp;
+                            e.has_pos = true;
+                        }
+                        g_stores.push_back(std::move(e));
+                    }
+                }
+            }
+        }
+    }
+
+    // Compound-linked robbery sites (so the Stores/Sites list is always populated and distance-sorted)
+    for (const auto& c : g_compounds) {
+        if (c.site_hash != 0u && seen_sites.insert(c.site_hash).second) {
+            cmv3::StoreSiteEntry e{};
+            e.site_hash = c.site_hash;
+            e.tag = "Site(Hideout)";
+            e.pos = c.pos;
+            e.has_pos = c.has_pos;
+            g_stores.push_back(std::move(e));
+        }
+    }
+
+    cmv3::update_and_sort_stores(g_stores, player_pos, has_pos, nearest_loc, nearest_site);
+
+    // Update menu rows if ABI 1.2 available
+    if (cmv3::menu_ext_has_abi_1_2(g_menu_ext)) {
+        for (size_t i = 0; i < kHideoutMenuSlots; ++i) {
+            if (g_hideout_row_handles[i] == 0) continue;
+            if (i < g_compounds.size()) {
+                const auto& c = g_compounds[i];
+                std::string label = place_label(c.hash, c.site_hash, "Hideout", i + 1) +
+                    " (" + fmt_dist(c.dist_m) + ")";
+                if (c.is_nearest) label += " [NEAR]";
+                if (c.bit10) label += " [DISBANDED]";
+                else if (c.on_cooldown) label += " [CD]";
+
+                std::string desc = "Compound " + hex32(c.hash);
+                if (c.site_hash != 0u) desc += " | Site " + hex32(c.site_hash);
+                desc += " | bit10=" + std::string(c.bit10 ? "1" : "0") +
+                        " looted=" + std::string(c.looted ? "1" : "0") +
+                        ". Press to reset + loot.";
+
+                g_menu_ext->set_label(g_hideout_row_handles[i], label.c_str());
+                g_menu_ext->set_description(g_hideout_row_handles[i], desc.c_str());
+            }
+        }
+
+        for (size_t i = 0; i < kStoreMenuSlots; ++i) {
+            if (g_store_row_handles[i] == 0) continue;
+            if (i < g_stores.size()) {
+                const auto& s = g_stores[i];
+                std::string label = place_label(s.loc_hash, s.site_hash, "Store", i + 1) +
+                    " (" + fmt_dist(s.dist_m) + ")";
+                if (s.is_nearest) label += " *";
+
+                std::string desc = "Loc=" + (s.loc_hash ? hex32(s.loc_hash) : "none") +
+                    " Site=" + (s.site_hash ? hex32(s.site_hash) : "none") +
+                    " state=" + std::to_string(s.site_state) +
+                    " unavail=" + std::string(s.unavailable ? "1" : "0") +
+                    ". Step outside interior before pressing.";
+
+                g_menu_ext->set_label(g_store_row_handles[i], label.c_str());
+                g_menu_ext->set_description(g_store_row_handles[i], desc.c_str());
+            }
+        }
+
+        // Update diagnostics info rows
+        set_info_safe(g_h_info_image, hex64(g_image.base) + (g_image.is_larp_dll ? " (larp)" : " (exe)"));
+        set_info_safe(g_h_info_p3, g_persistence_ready ? "READY (1.0.2.1)" : "DISABLED");
+        const bool gym_on = g_opt_no_gym_cooldown.load(std::memory_order_relaxed);
+        set_info_safe(g_h_info_p4, gym_on ? "READY (ON)" : "OFF");
+        apply_menu_view();
+    }
+    rebuild_overlay_snapshot();
+}
+
+// ----------------------------------------------------------------------------
+// Action Executors (always called on main script thread inside on_tick)
+// ----------------------------------------------------------------------------
+
+void exec_reset_nearest() {
+    refresh_all_lists();
+    cmv3::Pos3 pos{};
+    const bool has_pos = get_player_pos(pos);
+    if (!has_pos) {
+        set_status("Player position unavailable.");
+        return;
+    }
+
+    int32_t interior = -1;
+    const bool inside_interior = (!get_player_interior(interior) || interior != 0);
+
+    const uint32_t near_site = find_nearest_robbery_site(pos, kNearestRadiusM);
+    const uint32_t near_loc = detect_closest_content_location(pos, kNearestRadiusM);
+    uint32_t near_comp = 0u;
+    if (near_site != 0u) {
+        auto it = g_site_to_compound.find(near_site);
         if (it != g_site_to_compound.end()) near_comp = it->second;
     }
     if (near_comp == 0u && !g_compounds.empty() &&
