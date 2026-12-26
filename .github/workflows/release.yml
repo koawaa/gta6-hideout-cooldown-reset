@@ -49,7 +49,7 @@ jobs:
           cat > /tmp/cm-release/notes.md << 'EOF'
           **Cooldown Manager v3.0.0** for GTA VI (PC, build 1.0.2.1) and VISE 1.0.1+.
 
-          All-in-one native VISE plugin (`plugins\\cooldown_manager_v3.asi`) with a standalone Vice City DX12 overlay (**PageUp**) to reset cooldowns for gang hideouts, stores / banks / jewelry, tabletop and container loot, and gym / fitness.
+          All-in-one native VISE plugin (`plugins/cooldown_manager_v3.asi`) with a standalone Vice City DX12 overlay (**PageUp**) to reset cooldowns for gang hideouts, stores / banks / jewelry, tabletop and container loot, and gym / fitness.
 
           ### What's new
           - Replaces the old Luau script `hideout_cooldown_reset.luau` and the standalone `no_gym_cooldown.asi`.
