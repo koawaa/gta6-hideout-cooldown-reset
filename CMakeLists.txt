@@ -38,6 +38,7 @@ if(WIN32)
     )
     if(MSVC)
         target_compile_options(cooldown_manager_v3 PRIVATE /W4 /permissive-)
+        target_compile_definitions(cooldown_manager_v3 PRIVATE NOMINMAX)
     endif()
 endif()
 
