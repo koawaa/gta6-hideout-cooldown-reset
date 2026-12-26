@@ -1,16 +1,73 @@
 name: Release
 
-# v3.0.0 is published manually from the prepared archive
-# GTA6-Cooldown-Manager-v3.0.zip. Do not rebuild the old Luau package on tag push.
 on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  noop:
+  publish:
     runs-on: ubuntu-latest
     steps:
-      - name: Manual release only
-        run: echo "Cooldown Manager v3.0.0 releases are published manually with the prepared ZIP."
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Decode and verify release ZIP
+        run: |
+          mkdir -p /tmp/cm-release
+          base64 -d packaging/GTA6-Cooldown-Manager-v3.0.zip.b64 > /tmp/cm-release/GTA6-Cooldown-Manager-v3.0.zip
+          echo "05f3d5c2da52758f568611b56dbeb50220131809a88ae4dad8c2ea456241bd92  /tmp/cm-release/GTA6-Cooldown-Manager-v3.0.zip" | sha256sum -c -
+          unzip -l /tmp/cm-release/GTA6-Cooldown-Manager-v3.0.zip
+
+      - name: Remove temporary encoding from main
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if [ -e packaging/GTA6-Cooldown-Manager-v3.0.zip.b64 ]; then
+            git rm -r packaging
+            git commit -m "Remove temporary release ZIP encoding"
+            git push origin HEAD:main
+          fi
+
+      - name: Create annotated tag v3.0.0
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git ls-remote --exit-code --tags origin refs/tags/v3.0.0 >/dev/null 2>&1; then
+            echo "tag v3.0.0 already exists"
+            exit 1
+          fi
+          git tag -a v3.0.0 -m "Cooldown Manager v3.0.0"
+          git push origin v3.0.0
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          cat > /tmp/cm-release/notes.md << 'EOF'
+          **Cooldown Manager v3.0.0** for GTA VI (PC, build 1.0.2.1) and VISE 1.0.1+.
+
+          All-in-one native VISE plugin (`plugins\\cooldown_manager_v3.asi`) with a standalone Vice City DX12 overlay (**PageUp**) to reset cooldowns for gang hideouts, stores / banks / jewelry, tabletop and container loot, and gym / fitness.
+
+          ### What's new
+          - Replaces the old Luau script `hideout_cooldown_reset.luau` and the standalone `no_gym_cooldown.asi`.
+          - Real loot respawn: v2.0.0 cleared compound loot flags without respawning cash registers, safes, pills, or tabletop drugs/cash. v3.0 clears the matching `CEntityPersistence` entries so that loot respawns.
+          - Store, bank, and jewelry robbery lockdowns and cooldowns can be reset.
+          - Optional No Gym Cooldown, **OFF by default**.
+          - `CooldownManager-Setup.cmd` installs or uninstalls the plugin for any VISE launcher and removes files from previous versions.
+
+          ### Archive contents
+          - `CooldownManager-Setup.cmd`
+          - `plugins/cooldown_manager_v3.asi`
+          - `README.md`
+          - `LICENSE`
+
+          ### Before resetting
+          Wait until the location is marked cleared (gray map icon). After the reset, move about **1 km (~1 mile)** away and come back so the area reloads.
+          EOF
+          gh release create v3.0.0 /tmp/cm-release/GTA6-Cooldown-Manager-v3.0.zip \
+            --title "Cooldown Manager v3.0.0" \
+            --notes-file /tmp/cm-release/notes.md \
+            --verify-tag
